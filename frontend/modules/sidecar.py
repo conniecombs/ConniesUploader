@@ -19,7 +19,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from loguru import logger
 
@@ -81,6 +81,10 @@ class SidecarBridge:
                 cls._instance = cls()
             return cls._instance
 
+    # How long the exit watcher lets the stdout reader finish delivering a dead
+    # process's last events (and report the exit itself) before reporting it.
+    exit_report_grace_seconds = 2.0
+
     def __init__(self) -> None:
         self.proc: Optional[subprocess.Popen[str]] = None
         self.cmd_lock = threading.RLock()
@@ -92,6 +96,11 @@ class SidecarBridge:
         self.restart_delay = float(config.SIDECAR_RESTART_DELAY_SECONDS)
         self._shutdown_requested = threading.Event()
         self._listener_thread: Optional[threading.Thread] = None
+        self._watcher_thread: Optional[threading.Thread] = None
+        # Generations whose exit was already reported; the reader and the exit
+        # watcher may both notice the same exit.
+        self._exit_lock = threading.Lock()
+        self._exited_generations: Set[int] = set()
         # Requests whose wait ended without a reply: id -> (generation of the
         # process it went to, name of the method that undoes a late reply).
         self._late_replies_lock = threading.Lock()
@@ -181,6 +190,13 @@ class SidecarBridge:
                 daemon=True,
             )
             self._listener_thread.start()
+            self._watcher_thread = threading.Thread(
+                target=self._watch_process,
+                args=(self.proc, self.generation, self._listener_thread),
+                name="SidecarExitWatcher",
+                daemon=True,
+            )
+            self._watcher_thread.start()
             logger.info(f"Sidecar started: {exe} (workers: {self._worker_count})")
             return True
 
@@ -245,14 +261,40 @@ class SidecarBridge:
 
             self._dispatch_event(data)
 
+    def _watch_process(
+        self, proc: Any, generation: int, reader: Optional[threading.Thread] = None
+    ) -> None:
+        """Report a process that exited even if its stdout never closes.
+
+        The reader normally notices an exit by reaching the end of stdout, after
+        it has delivered the process's last events. On Windows the pipe can stay
+        open after the process is gone, for example while another process holds
+        an inherited copy of its write end, and the reader then never sees the
+        end. This waits for the process itself, gives the reader a moment to
+        finish, and reports the exit if the reader has not.
+        """
+        try:
+            proc.wait()
+        except Exception as exc:  # a process object that cannot be waited on
+            logger.debug(f"Sidecar exit watcher stopped: {exc}")
+            return
+        if reader is not None:
+            reader.join(self.exit_report_grace_seconds)
+        self._process_exited(generation)
+
     def _process_exited(self, generation: int) -> None:
         """Tell listeners a process died, then restart it.
 
         Every job written to that process is lost, whether or not a restart
         follows, so listeners hear about it first and can end those jobs.
+        Each process's exit is reported once, by the reader or the watcher.
         """
         if self._shutdown_requested.is_set():
             return
+        with self._exit_lock:
+            if generation in self._exited_generations:
+                return
+            self._exited_generations.add(generation)
         self._forget_late_replies(generation)
         self._dispatch_event(
             {
@@ -261,15 +303,29 @@ class SidecarBridge:
                 "msg": PROCESS_RESTARTED_MSG,
             }
         )
-        self._handle_crash()
+        self._handle_crash(generation)
 
-    def _handle_crash(self) -> None:
-        """Handle sidecar crashes with bounded exponential-backoff restarts."""
+    def _handle_crash(self, generation: Optional[int] = None) -> None:
+        """Handle sidecar crashes with bounded exponential-backoff restarts.
+
+        ``generation`` is the process whose exit was observed (its stdout ended,
+        or the exit watcher saw it exit). For the current process that is proof
+        enough: Popen.poll() can still answer "running" for a just-exited
+        process while another thread waits on it, so it is not asked. A report
+        about an older process leaves a live newer one alone.
+        """
         if self._shutdown_requested.is_set():
             return
 
         with self.restart_lock:
-            if self.is_process_alive():
+            if generation is not None and generation == self.generation and self.proc is not None:
+                if self.proc.poll() is None:
+                    # Gone as far as we can tell; make sure it cannot linger.
+                    try:
+                        self.proc.kill()
+                    except OSError:
+                        pass
+            elif self.is_process_alive():
                 return
 
             exit_code = self.proc.poll() if self.proc else None

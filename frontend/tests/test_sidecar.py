@@ -524,8 +524,10 @@ def _listening_bridge(lines):
     bridge.listeners = []
     bridge.listeners_lock = threading.RLock()
     bridge._shutdown_requested = threading.Event()
+    bridge._exit_lock = threading.Lock()
+    bridge._exited_generations = set()
     bridge.crashes = []
-    bridge._handle_crash = lambda: bridge.crashes.append(True)
+    bridge._handle_crash = lambda *args: bridge.crashes.append(True)
     remaining = list(lines)
     proc = SimpleNamespace(
         stdout=SimpleNamespace(readline=lambda: remaining.pop(0) if remaining else ""),
@@ -585,7 +587,12 @@ def test_each_started_process_gets_a_new_generation(mock_popen, mock_thread):
     assert bridge._start_process() is True
 
     assert bridge.generation == first + 1
-    assert mock_thread.call_args.kwargs["args"] == (bridge.proc, bridge.generation)
+    readers = [
+        call.kwargs["args"]
+        for call in mock_thread.call_args_list
+        if call.kwargs.get("target") == bridge._listen
+    ]
+    assert readers[-1] == (bridge.proc, bridge.generation)
 
 
 @pytest.mark.unit
@@ -723,3 +730,147 @@ def test_failed_write_returns_without_waiting_for_the_restart_backoff():
 
     assert time.monotonic() - started < 0.5
     assert bridge.backoff_started.wait(2)  # the restart still happens
+
+
+class _ExitedProcessWithOpenOutput:
+    """A process that has exited while its stdout pipe stays open.
+
+    On Windows a pipe can outlive its process, for example while another
+    process still holds an inherited copy of the write end, so the bridge's
+    reader never sees end-of-file.
+    """
+
+    def __init__(self):
+        self.release_output = threading.Event()
+        self.stdout = self
+
+    def readline(self):
+        self.release_output.wait(10)
+        return ""
+
+    def poll(self):
+        return 1
+
+    def wait(self, timeout=None):
+        return 1
+
+
+@pytest.mark.unit
+def test_an_exited_process_is_reported_even_when_its_output_never_closes():
+    bridge, _unused, events = _listening_bridge([])
+    bridge.exit_report_grace_seconds = 0.1
+    proc = _ExitedProcessWithOpenOutput()
+    reader = threading.Thread(target=bridge._listen, args=(proc, 7), daemon=True)
+    reader.start()
+    try:
+        bridge._watch_process(proc, 7, reader)
+
+        received = _drain(events)
+        assert [event["type"] for event in received] == ["sidecar_crashed"]
+        assert received[0]["generation"] == 7
+        assert bridge.crashes == [True]
+    finally:
+        proc.release_output.set()
+        reader.join(5)
+    # The reader's late end-of-file does not report the same process again.
+    assert _drain(events) == []
+    assert bridge.crashes == [True]
+
+
+@pytest.mark.unit
+def test_the_watcher_lets_the_reader_report_a_normal_exit_first():
+    bridge, proc, events = _listening_bridge(
+        ['{"type": "status", "status": "Done", "file": "a"}\n']
+    )
+    proc.wait = lambda timeout=None: 1
+    reader = threading.Thread(target=bridge._listen, args=(proc, 2), daemon=True)
+    reader.start()
+
+    bridge._watch_process(proc, 2, reader)
+
+    received = _drain(events)
+    # The process's last event comes before the crash notice, which comes once.
+    assert [event["type"] for event in received] == ["status", "sidecar_crashed"]
+    assert bridge.crashes == [True]
+
+
+@pytest.mark.unit
+def test_the_watcher_does_not_report_a_requested_shutdown():
+    bridge, _unused, events = _listening_bridge([])
+    bridge.exit_report_grace_seconds = 0.1
+    bridge._shutdown_requested.set()
+    proc = _ExitedProcessWithOpenOutput()
+    proc.release_output.set()
+
+    bridge._watch_process(proc, 4, None)
+
+    assert _drain(events) == []
+    assert bridge.crashes == []
+
+
+@pytest.mark.unit
+@patch("modules.sidecar.threading.Thread")
+@patch("modules.sidecar.subprocess.Popen")
+def test_each_started_process_gets_a_reader_and_an_exit_watcher(mock_popen, mock_thread):
+    mock_popen.return_value = Mock(stdout=Mock(), poll=Mock(return_value=None))
+    bridge = SidecarBridge.__new__(SidecarBridge)
+    bridge.proc = None
+    bridge.restart_lock = threading.RLock()
+    bridge._shutdown_requested = threading.Event()
+    bridge._resolve_executable = Mock(return_value=Path("uploader"))
+
+    assert bridge._start_process() is True
+
+    targets = [call.kwargs.get("target") for call in mock_thread.call_args_list]
+    assert targets == [bridge._listen, bridge._watch_process]
+
+
+@pytest.mark.unit
+def test_a_reported_exit_restarts_even_if_poll_cannot_tell_yet():
+    # While another thread waits on the process, Popen.poll() can answer
+    # "still running" for a process that has just exited (it cannot take
+    # Popen's wait lock). The exit was observed, so the restart must not
+    # depend on poll().
+    bridge = SidecarBridge.__new__(SidecarBridge)
+    bridge.restart_lock = threading.RLock()
+    bridge._shutdown_requested = threading.Event()
+    bridge.listeners = []
+    bridge.listeners_lock = threading.RLock()
+    bridge.restart_count = 0
+    bridge.max_restarts = 3
+    bridge.restart_delay = 0.0
+    bridge.generation = 5
+    dead = Mock(poll=Mock(return_value=None))
+    bridge.proc = dead
+    started = []
+
+    def start():
+        started.append(True)
+        bridge.proc = Mock(poll=Mock(return_value=None))
+        bridge.generation += 1
+        return True
+
+    bridge._start_process = start
+
+    bridge._handle_crash(5)
+
+    assert started == [True]
+    dead.kill.assert_called_once()
+
+
+@pytest.mark.unit
+def test_an_exit_report_for_an_older_process_leaves_a_live_newer_one_alone():
+    bridge = SidecarBridge.__new__(SidecarBridge)
+    bridge.restart_lock = threading.RLock()
+    bridge._shutdown_requested = threading.Event()
+    bridge.restart_count = 0
+    bridge.max_restarts = 3
+    bridge.restart_delay = 0.0
+    bridge.generation = 6
+    bridge.proc = Mock(poll=Mock(return_value=None))
+    bridge._start_process = Mock(return_value=True)
+
+    bridge._handle_crash(5)
+
+    bridge._start_process.assert_not_called()
+    bridge.proc.kill.assert_not_called()

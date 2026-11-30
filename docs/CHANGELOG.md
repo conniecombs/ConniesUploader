@@ -33,7 +33,7 @@ Uploads and the sidecar
 - Starting a small upload, such as a single cover, no longer slows every other upload to that host down to one at a time.
 - Forum login, auto-posting and gallery actions run immediately during big uploads instead of timing out behind them.
 - Logging in to the forum no longer logs you out of image hosts such as Vipr; resetting cookies affects only the site being logged in to.
-- If the sidecar crashes during an upload, the affected images are marked failed ("Uploader process restarted; upload interrupted") and the upload finishes. Stop always works, even when the sidecar cannot be reached or is restarting, and no longer freezes the window.
+- If the sidecar crashes during an upload, the affected images are marked failed ("Uploader process restarted; upload interrupted") and the upload finishes. The app notices the crash even when Windows keeps the dead process's output pipe open. Stop always works, even when the sidecar cannot be reached or is restarting, and no longer freezes the window.
 - An upload no longer hangs on "Uploading" when a file's final status is lost under load: final events are never dropped, and the end of a batch settles every file.
 - Stop during a multi-file job's login cancels it at once instead of waiting up to 3 minutes, and files waiting for an upload slot are cancelled immediately.
 - A malformed request line no longer makes the sidecar repeat the same error forever and stop reading requests.
