@@ -37,6 +37,7 @@ Complete guide to the current documentation for Connie's Uploader.
 ## Implementation Plans
 
 - [RAM-First Archives and File-Host Uploads](plans/RAM_FIRST_FILE_HOST_IMPLEMENTATION_PLAN.md) is the detailed proposal for RAM-backed ZIP creation, explicit disk opt-in, a reusable provider engine, Rapidgator integration, recovery, forum posting, implementation milestones, and acceptance tests. It describes planned work, not shipped functionality.
+- [PySide6 UI Migration Plan](plans/PYSIDE6_UI_MIGRATION_PLAN.md) is the proposed staged move from CustomTkinter to PySide6 for v4.0.0. It describes planned work, not shipped functionality.
 - [v3.2.0 Python-owned upload sessions and parsing](plans/V3_2_0_PYTHON_UPLOAD_PARSING_DESIGN.md): implemented in v3.2.0 (M1–M4); removing the legacy Go hooks (M5) is still planned.
 
 ## Release Docs
