@@ -156,16 +156,47 @@ class MenuActionsMixin:
         self._last_global_thread_limit_value = n
 
     def open_template_editor(self):
-        def on_update(new_key):
-            pass
-
         TemplateEditor(
             self,
             self.template_mgr,
             current_mode="BBCode",
             data_callback=self.get_preview_data,
-            update_callback=on_update,
+            update_callback=self._on_templates_changed,
         )
+
+    def _default_template_name(self, names: List[str]) -> str:
+        """The template a batch falls back to when its own template is gone."""
+        for candidate in (str(self.settings.get("output_format") or ""), "BBCode"):
+            if candidate in names:
+                return candidate
+        return names[0] if names else "BBCode"
+
+    def _on_templates_changed(
+        self, changed_name: Optional[str] = None, renamed_from: Optional[str] = None
+    ) -> None:
+        """Refresh batch template dropdowns after a save, rename, delete or import.
+
+        Batches using a template renamed from ``renamed_from`` to
+        ``changed_name`` follow the rename; batches whose template is gone
+        otherwise switch to the default.
+        """
+        names = self.template_mgr.get_all_keys()
+        fallback = self._default_template_name(names)
+        follow_rename = bool(renamed_from) and renamed_from not in names and changed_name in names
+        for group in self.groups:
+            update = getattr(group, "update_template_names", None)
+            if not callable(update):
+                continue
+            previous = group.selected_template
+            if follow_rename and previous == renamed_from:
+                update(names, changed_name)
+                continue
+            if update(names, fallback):
+                self.add_activity(
+                    f"{self._batch_display_name(group)} now uses template "
+                    f'"{group.selected_template}" because "{previous}" no longer exists.',
+                    "warning",
+                )
 
     def reset_templates_to_defaults(self):
         if not messagebox.askyesno(
@@ -187,10 +218,13 @@ class MenuActionsMixin:
             return
 
         self._template_recovery_notice_shown = True
-        self.add_activity(
-            "Template file could not be read. Defaults were restored and a backup was kept.",
-            "warning",
+        # The template manager says what happened: either the whole file was unreadable
+        # and defaults were restored, or only some entries were skipped.
+        summary = issue.get("message") or (
+            "Saved templates could not be loaded. Defaults were restored "
+            "and the broken file was preserved."
         )
+        self.add_activity(summary, "warning")
 
         dlg = ctk.CTkToplevel(self)
         dlg.title("Template Recovery")
@@ -200,15 +234,12 @@ class MenuActionsMixin:
 
         ctk.CTkLabel(
             dlg,
-            text="Templates Restored",
+            text="Template File Problem",
             font=("Segoe UI", 18, "bold"),
         ).pack(anchor="w", padx=18, pady=(18, 4))
         ctk.CTkLabel(
             dlg,
-            text=(
-                "Your saved templates file could not be read. The app restored "
-                "the built-in templates so you can keep working."
-            ),
+            text=summary,
             text_color="gray",
             wraplength=510,
             justify="left",

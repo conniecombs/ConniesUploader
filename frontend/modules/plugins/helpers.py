@@ -15,6 +15,9 @@ This module contains helper functions for common plugin operations:
 Used across all plugins to reduce code duplication and ensure consistency.
 """
 
+import os
+import secrets
+import string
 from typing import Dict, Any, List, Callable, Optional
 from loguru import logger
 
@@ -481,3 +484,72 @@ def get_gallery_id(config: Dict[str, Any], group=None) -> Optional[str]:
 
     # Fall back to config
     return config.get("gallery_id") or None
+
+
+# A batch's gallery, as Gallery Manager assigns it to the group.
+_GROUP_GALLERY_FIELDS = ("gallery_id", "gallery_name", "gallery_url", "gallery_upload_hash")
+
+
+def claim_group_gallery(group, service_id: str) -> None:
+    """Mark ``group``'s gallery as ``service_id``'s, dropping one picked for another host.
+
+    A gallery assigned in Gallery Manager records its host
+    (``group.gallery_service``), and the upload manager sends the group's
+    gallery id only to that host. A prepare_group that gives the group a
+    gallery of its own calls this first: a gallery that belongs to another
+    host loses its id, name, url and upload hash, so none of them reaches
+    this host as its gallery.
+    """
+    from .. import config as app_config
+
+    current = app_config.normalize_service_id(str(getattr(group, "gallery_service", "") or ""))
+    if current and current != app_config.normalize_service_id(service_id):
+        for field in _GROUP_GALLERY_FIELDS:
+            if hasattr(group, field):
+                setattr(group, field, "")
+        if isinstance(getattr(group, "pix_data", None), dict):
+            group.pix_data = None
+        logger.info(f"Batch gallery picked for {current} is not used for {service_id}")
+    group.gallery_service = service_id
+
+
+# ============================================================================
+# Python Upload Path Helpers
+# ============================================================================
+
+
+_UPLOAD_ID_ALPHABET = string.ascii_lowercase + string.digits
+
+
+def per_file_upload_values(file_path: str) -> Dict[str, str]:
+    """The per-file values the sidecar used to substitute into legacy specs.
+
+    ``filename`` (base name), ``file_size`` (bytes, "" if unreadable) and
+    ``upload_id`` (a random 12-character token, new on every call). On the
+    Python upload path a plugin puts these into the request itself in
+    ``build_raw_upload_request``; raw requests are sent literally.
+    """
+    try:
+        size = str(os.path.getsize(file_path))
+    except OSError:
+        size = ""
+    return {
+        "filename": os.path.basename(str(file_path)),
+        "file_size": size,
+        "upload_id": "".join(secrets.choice(_UPLOAD_ID_ALPHABET) for _ in range(12)),
+    }
+
+
+def raw_request_from_spec(spec: Dict[str, Any]) -> Dict[str, Any]:
+    """The raw upload request of a legacy ``build_http_request`` spec.
+
+    For hosts whose legacy spec is already fully resolved (only "file" and
+    "text" fields, no ``{token}``, no ``pre_request``): keeps the request and
+    drops the parser hooks the Python path does not use.
+    """
+    return {
+        "url": spec["url"],
+        "method": spec.get("method") or "POST",
+        "headers": dict(spec.get("headers") or {}),
+        "multipart_fields": dict(spec["multipart_fields"]),
+    }

@@ -36,6 +36,9 @@ class PluginManager:
     def load_plugins(self) -> None:
         """Discover and load all plugins from the plugins package."""
         logger.info("Discovering plugins in modules.plugins package")
+        # A reload starts over, so a removed or broken plugin cannot linger.
+        self._plugins = {}
+        self.load_errors = []
         plugin_modules = [name for _, name, _ in pkgutil.iter_modules(modules.plugins.__path__)]
         logger.debug(f"Found {len(plugin_modules)} potential plugin modules: {plugin_modules}")
 
@@ -50,10 +53,30 @@ class PluginManager:
             try:
                 module = importlib.import_module(f"modules.plugins.{module_name}")
                 for name, obj in inspect.getmembers(module, inspect.isclass):
-                    if issubclass(obj, ImageHostPlugin) and obj != ImageHostPlugin:
+                    # Only classes defined in this module: a plugin class that
+                    # another module imports is registered by its own module.
+                    if (
+                        issubclass(obj, ImageHostPlugin)
+                        and obj != ImageHostPlugin
+                        and obj.__module__ == module.__name__
+                    ):
                         try:
                             instance = obj()
                             plugin_id = instance.id
+                            if not isinstance(plugin_id, str) or not plugin_id.strip():
+                                raise ValueError("plugin has no id")
+                            existing = self._plugins.get(plugin_id)
+                            if existing is not None:
+                                # Never let discovery order decide which
+                                # implementation a host gets: keep the first.
+                                message = (
+                                    f"duplicate plugin id {plugin_id!r}: {obj.__module__}.{name} "
+                                    f"ignored, already provided by "
+                                    f"{type(existing).__module__}.{type(existing).__name__}"
+                                )
+                                logger.error(message)
+                                self.load_errors.append((module_name, name, message))
+                                continue
                             self._plugins[plugin_id] = instance
                             version = instance.metadata.get("version", "unknown")
                             impl = instance.metadata.get("implementation", "unknown")

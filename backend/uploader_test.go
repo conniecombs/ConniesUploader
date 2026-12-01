@@ -7,7 +7,6 @@ import (
 	"context"
 	"encoding/json"
 	"image/color"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -15,6 +14,8 @@ import (
 	"testing"
 
 	"github.com/disintegration/imaging"
+
+	"github.com/conniecombs/GolangVersion/core"
 )
 
 // --- Utility Function Tests ---
@@ -153,56 +154,22 @@ func TestOutputEventMarshal(t *testing.T) {
 
 // --- HTTP Mock Tests ---
 
-func TestDoRequest(t *testing.T) {
-	// Create a test server
+func TestGenericRequestSendsTheDefaultUserAgent(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Verify User-Agent
 		if ua := r.Header.Get("User-Agent"); ua != DefaultUserAgent {
 			t.Errorf("User-Agent = %q, want %q", ua, DefaultUserAgent)
 		}
-
 		w.WriteHeader(http.StatusOK)
 		_, _ = w.Write([]byte("success"))
 	}))
 	defer server.Close()
 
-	// Initialize HTTP client
 	initHTTPClient()
 
-	resp, err := doRequest(context.Background(), "GET", server.URL, nil, "")
+	_, err := core.ExecuteGenericRequest(context.Background(), client,
+		&core.GenericHttpRequestSpec{URL: server.URL, Method: "GET"}, &JobRequest{})
 	if err != nil {
-		t.Fatalf("doRequest failed: %v", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		t.Errorf("Status code = %d, want %d", resp.StatusCode, http.StatusOK)
-	}
-
-	body, _ := io.ReadAll(resp.Body)
-	if string(body) != "success" {
-		t.Errorf("Body = %q, want %q", string(body), "success")
-	}
-}
-
-func TestDoRequestWithTimeout(t *testing.T) {
-	// Create a slow server
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Server responds, so this should succeed
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer server.Close()
-
-	initHTTPClient()
-
-	resp, err := doRequest(context.Background(), "GET", server.URL, nil, "")
-	if err != nil {
-		t.Fatalf("doRequest unexpectedly failed: %v", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-
-	if resp.StatusCode != http.StatusOK {
-		t.Errorf("Status code = %d, want %d", resp.StatusCode, http.StatusOK)
+		t.Fatalf("generic request failed: %v", err)
 	}
 }
 

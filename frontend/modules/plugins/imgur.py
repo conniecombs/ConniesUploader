@@ -5,12 +5,15 @@
 """
 Imgur plugin - Schema-based implementation with Go sidecar uploads.
 
-Go-based upload plugin (upload handled by Go sidecar).
-Python side manages UI, configuration validation, and API key handling.
+Uploads run through the Go sidecar's transport; this plugin builds each
+upload request and reads Imgur's JSON answer (the Python upload path). It
+also manages UI, configuration validation, and API key handling.
 """
 
 from typing import Dict, Any, List
 from .base import ImageHostPlugin
+from . import helpers
+from ..upload_results import UploadResult, json_parser_options, parse_json_upload
 
 
 class ImgurPlugin(ImageHostPlugin):
@@ -24,6 +27,7 @@ class ImgurPlugin(ImageHostPlugin):
         "l": "Large (640 px)",
         "h": "Huge (1024 px)",
     }
+    DEFAULT_THUMBNAIL_SIZE = "m"
 
     @property
     def id(self) -> str:
@@ -37,11 +41,11 @@ class ImgurPlugin(ImageHostPlugin):
     def metadata(self) -> Dict[str, Any]:
         """Plugin metadata for Imgur"""
         return {
-            "version": "3.1.3",
+            "version": "3.2.0",
             "author": "Connie's Uploader Team",
             "description": "Upload images to Imgur with anonymous or authenticated uploads, album support, and automatic thumbnail generation",
             "website": "https://imgur.com",
-            "implementation": "go",
+            "implementation": "python",  # Python upload path; the sidecar is its transport
             "features": {
                 "galleries": True,  # Imgur calls them "albums"
                 "covers": False,  # Imgur doesn't have cover images
@@ -91,9 +95,9 @@ class ImgurPlugin(ImageHostPlugin):
                 "type": "dropdown",
                 "key": "thumbnail_size",
                 "label": "Thumbnail Size",
-                "values": ["s", "b", "t", "m", "l", "h"],
+                "values": list(self.THUMBNAIL_SIZE_LABELS),
                 "value_labels": self.THUMBNAIL_SIZE_LABELS,
-                "default": "m",
+                "default": self.DEFAULT_THUMBNAIL_SIZE,
                 "required": True,
                 "help": "Controls the thumbnail size used in generated output.",
             },
@@ -192,6 +196,10 @@ class ImgurPlugin(ImageHostPlugin):
         if title:
             multipart_fields["title"] = {"type": "text", "value": title}
 
+        # Imgur serves thumbnails at the image link with a size letter appended
+        # to the image id, before the extension (AbCd123.jpg -> AbCd123m.jpg).
+        size = self._thumbnail_suffix(config.get("thumbnail_size") or config.get("imgur_thumb"))
+
         return {
             "url": "https://api.imgur.com/3/image",
             "method": "POST",
@@ -200,14 +208,62 @@ class ImgurPlugin(ImageHostPlugin):
                 "Accept": "application/json",
             },
             "multipart_fields": multipart_fields,
-            "response_parser": {
-                "type": "json",
-                "url_path": "data.link",
-                "thumb_path": "data.link",
-                "status_path": "success",
-                "success_value": "true",
-            },
+            "response_parser": self._response_parser(size),
         }
+
+    @staticmethod
+    def _response_parser(size: str) -> Dict[str, str]:
+        """How Imgur answers; shared by the legacy spec and the Python parser."""
+        return {
+            "type": "json",
+            "url_path": "data.link",
+            "thumb_path": "",
+            "thumb_template": "{url_no_ext}" + size + "{url_dot_ext}",
+            "status_path": "success",
+            "success_value": "true",
+        }
+
+    # --- Python upload path ---
+
+    def open_upload_session(self, transport, config: Dict[str, Any], creds: Dict[str, Any]):
+        """No login: carry the job's thumbnail size letter to the parser."""
+        return {
+            "thumbnail_size": self._thumbnail_suffix(
+                config.get("thumbnail_size") or config.get("imgur_thumb")
+            )
+        }
+
+    def build_raw_upload_request(
+        self,
+        file_path: str,
+        config: Dict[str, Any],
+        session_values: Dict[str, str],
+        creds: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """The same request as the legacy spec: Imgur's API needs no session."""
+        return helpers.raw_request_from_spec(self.build_http_request(file_path, config, creds))
+
+    def parse_upload_response(
+        self, file_path, response, transport, session_values, session_state
+    ) -> UploadResult:
+        size = self._thumbnail_suffix(session_values.get("thumbnail_size"))
+        return parse_json_upload(
+            response,
+            file_path=file_path,
+            secrets=session_state.secrets,
+            **json_parser_options(self._response_parser(size)),
+        )
+
+    @classmethod
+    def _thumbnail_suffix(cls, value: Any) -> str:
+        """Map a Thumbnail Size setting (letter or label) to Imgur's size letter."""
+        text = str(value or "").strip()
+        if text in cls.THUMBNAIL_SIZE_LABELS:
+            return text
+        for code, label in cls.THUMBNAIL_SIZE_LABELS.items():
+            if text == label:
+                return code
+        return cls.DEFAULT_THUMBNAIL_SIZE
 
     def initialize_session(self, config: Dict[str, Any], creds: Dict[str, Any]) -> Dict[str, Any]:
         """Stub - Go sidecar handles session initialization."""

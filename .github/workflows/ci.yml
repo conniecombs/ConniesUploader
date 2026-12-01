@@ -40,6 +40,12 @@ jobs:
       working-directory: backend
     - run: go test -v -coverprofile coverage.out ./...
       working-directory: backend
+    # The sidecar is heavily concurrent (worker pools, limiter, sessions,
+    # cancellation). The race detector needs cgo, which the Linux runner has.
+    - name: Race detector
+      if: runner.os == 'Linux'
+      run: go test -race -count=1 ./...
+      working-directory: backend
     - run: go tool cover -func coverage.out | tail -1
       working-directory: backend
       shell: bash

@@ -18,11 +18,27 @@ func GetUserAgent(config map[string]string) string {
 }
 
 const (
+	// ClientTimeout bounds a whole non-upload request (generic requests,
+	// pre-requests on the shared client, result-page polls). Upload transfers
+	// are not bounded by it; see UploadStallTimeout.
 	ClientTimeout           = 180 * time.Second
 	PreRequestTimeout       = 60 * time.Second
 	ResponseHeaderTimeout   = 60 * time.Second
 	PreRequestHeaderTimeout = 30 * time.Second
 	ProgressReportInterval  = 2 * time.Second
+)
+
+// Upload transfers have no wall-clock limit, so a large file on a slow uplink
+// takes as long as it needs. An upload attempt fails instead when no request
+// body bytes move for UploadStallTimeout, or when the host has not finished
+// answering UploadResponseTimeout after the body was handed to the network.
+// The response wait is long because the end of the body can still be queued
+// in OS and modem buffers at that point on a slow uplink (a host that drops
+// the connection is detected at once). These are variables so tests can
+// shrink them.
+var (
+	UploadStallTimeout    = 120 * time.Second
+	UploadResponseTimeout = 300 * time.Second
 )
 
 // RequestTimeout converts a per-request timeout in seconds into a duration,
@@ -60,15 +76,46 @@ type JobRequest struct {
 	RateLimits  *RateLimitConfig        `json:"rate_limits,omitempty"`
 	RetryConfig *RetryConfig            `json:"retry_config,omitempty"`
 
+	// SessionID names a transport session (see sessions.go). On http_upload
+	// the job's uploads use that session's client and cookie jar; on
+	// session_close it is the session to close.
+	SessionID string `json:"session_id,omitempty"`
+
+	// TimeoutSeconds is a session_open's deadline, counted from when the job
+	// was queued (EnqueuedAt), as generic_spec.timeout_seconds is for an
+	// http_request; values above the client ceiling clamp to it.
+	TimeoutSeconds int `json:"timeout_seconds,omitempty"`
+
+	// RawResponse makes an http_upload job send FileRequests[file] for each
+	// file and report the host's answer as a raw result (see raw_upload.go)
+	// instead of running http_spec, response_parser and resolve_spec.
+	RawResponse  bool                         `json:"raw_response,omitempty"`
+	FileRequests map[string]*RawUploadRequest `json:"file_requests,omitempty"`
+	// Sequential uploads the job's files one at a time, in list order.
+	Sequential bool `json:"sequential,omitempty"`
+
+	// Session is the open transport session the job's uploads use, set while
+	// the job runs. Not serialized.
+	Session *TransportSession `json:"-"`
+
 	// SessionClient / SessionValues hold a once-per-job pre_request result so
 	// concurrent file uploads reuse login cookies and extracted tokens instead
 	// of re-authenticating on every file. Not serialized over JSON.
 	SessionClient *http.Client      `json:"-"`
 	SessionValues map[string]string `json:"-"`
 
+	// resolveState is shared by the job's file workers while they match
+	// result-page entries (see resolve.go). Created on first use.
+	resolveState *resolveState
+
 	// EnqueuedAt is stamped when the job is read from stdin so a request's
 	// deadline counts the time it waited for a worker. Not serialized.
 	EnqueuedAt time.Time `json:"-"`
+
+	// ReleaseQueueHold ends the hold the stdin reader took on the job's
+	// transport session when it queued the job (see HoldSession); the job's
+	// handler calls it when the job ends. Not serialized.
+	ReleaseQueueHold func() `json:"-"`
 }
 
 type RateLimitConfig struct {
@@ -171,8 +218,12 @@ type GenericHttpRequestSpec struct {
 	// TimeoutSeconds bounds this request; values above the client ceiling
 	// clamp to it and zero selects the default.
 	TimeoutSeconds int `json:"timeout_seconds,omitempty"`
-	// ResetCookies discards the shared cookie jar before the request runs.
+	// ResetCookies discards the request site's cookies before it runs (in
+	// the session's jar when SessionID is set, else in the shared jar).
 	ResetCookies bool `json:"reset_cookies,omitempty"`
+	// SessionID runs the request on that transport session's client and
+	// cookie jar instead of the shared ones.
+	SessionID string `json:"session_id,omitempty"`
 
 	// Deprecated compatibility fields. New Python code should call Go one
 	// resolved transport request at a time, then parse and validate responses in
@@ -199,5 +250,5 @@ type BatchResolveSpec struct {
 	LinkExtractor    string `json:"link_extractor"`              // regex pattern with named groups: image_url, thumb_url, filename
 	ThumbExtractor   string `json:"thumb_extractor,omitempty"`   // optional separate regex for thumbnails
 	GalleryExtractor string `json:"gallery_extractor,omitempty"` // optional CSS selector or regex for album/gallery URL
-	FileMatchMode    string `json:"file_match_mode"`             // "filename", "contains"
+	FileMatchMode    string `json:"file_match_mode"`             // "filename" (default), "contains", "first"/"single", "upload_order"
 }

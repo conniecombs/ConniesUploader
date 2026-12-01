@@ -4,6 +4,7 @@
 """UploadChecks behavior for the main window."""
 
 from modules.imx_api import ImxApiError, validate_gallery_name
+from modules.plugins.base import uses_python_upload_parsing
 
 from .common import (  # noqa: F401
     Any,
@@ -77,8 +78,10 @@ class UploadChecksMixin:
 
         self._set_completion_summary(None)
         try:
+            # Credentials never go into cfg: it is saved to user_settings.json
+            # and sent to the sidecar as job config. Plugins read keys from
+            # self.creds, which start_batch passes separately.
             cfg = self._gather_settings()
-            cfg["api_key"] = self.creds.get("imx_api", "")
 
             # Apply worker count setting (will restart sidecar if changed)
             from modules.sidecar import SidecarBridge
@@ -119,7 +122,12 @@ class UploadChecksMixin:
             self.upload_manager.result_queue = self.result_queue
 
             self.pix_galleries_to_finalize = []
+            # Copy, Open Output, Schedule Post and the summary describe this
+            # run only, not outputs of earlier runs in the session.
             self.clipboard_buffer = []
+            self.current_output_files = []
+            self.copyable_output_files = []
+            self.upload_run_files = {fp for files in pending_by_group.values() for fp in files}
             self._register_selected_pixhost_galleries_for_finalization(pending_by_group, upload_cfg)
 
             self._configure_start_button("Uploading...", "disabled")
@@ -337,7 +345,9 @@ class UploadChecksMixin:
             self.preflight_action_file_issue_texts = file_issue_texts
 
     def _preflight_check_sidecar(self, plugin, issues: List[str]) -> None:
-        if plugin.metadata.get("implementation") != "go":
+        # Legacy-spec hosts ("go") and hosts on the Python upload path both
+        # upload through the sidecar.
+        if plugin.metadata.get("implementation") != "go" and not uses_python_upload_parsing(plugin):
             return
 
         bridge = getattr(getattr(self, "upload_manager", None), "bridge", None)
@@ -376,6 +386,10 @@ class UploadChecksMixin:
             batch_name = self._batch_display_name(group)
             gallery = self._gallery_for_group(group, service_id, cfg)
             if not gallery:
+                # A Vipr gallery name restored without its id resolves to no
+                # gallery; the upload would silently go to none.
+                if service_id == "vipr.im":
+                    self._check_vipr_gallery_matched(cfg, "", issues)
                 continue
 
             gallery_service = config.normalize_service_id(gallery.get("service") or service_id)
@@ -399,12 +413,7 @@ class UploadChecksMixin:
                 )
 
             if service_id == "vipr.im":
-                selected_name = str(cfg.get("vipr_gallery_name") or "").strip()
-                if selected_name and selected_name != "None" and not gallery_id:
-                    issues.append(
-                        f'Vipr gallery "{selected_name}" could not be matched to an upload ID. '
-                        "Refresh galleries or select it again."
-                    )
+                self._check_vipr_gallery_matched(cfg, gallery_id, issues)
 
         self.preflight_detail_lines.extend(gallery_details[:6])
         if len(gallery_details) > 6:
@@ -417,6 +426,19 @@ class UploadChecksMixin:
         if len(gallery_details) > 1:
             return f"{len(gallery_details)} batch gallery assignments are selected."
         return ""
+
+    @staticmethod
+    def _check_vipr_gallery_matched(
+        cfg: Dict[str, Any], gallery_id: str, issues: List[str]
+    ) -> None:
+        selected_name = str(cfg.get("vipr_gallery_name") or "").strip()
+        if selected_name and selected_name != "None" and not gallery_id:
+            issue = (
+                f'Vipr gallery "{selected_name}" could not be matched to an upload ID. '
+                "Refresh galleries or select it again."
+            )
+            if issue not in issues:
+                issues.append(issue)
 
     def _preflight_check_auto_galleries(
         self,
