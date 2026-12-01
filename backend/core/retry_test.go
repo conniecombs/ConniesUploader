@@ -18,6 +18,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	log "github.com/sirupsen/logrus"
 )
 
 // fastRetries retries quickly so a test that wrongly retries still finishes.
@@ -200,5 +202,21 @@ func TestUploadIsNotRepeatedWhenResponseFollowUpReturnsScriptPage(t *testing.T) 
 	}
 	if got := atomic.LoadInt32(&uploads); got != 1 {
 		t.Fatalf("file uploaded %d times, want 1", got)
+	}
+}
+
+func TestRetryWithBackoffNeverStartsAnAttemptAfterCancellation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	var calls int32
+	_, err := RetryWithBackoff(ctx, fastRetries(), func() (int, int, error) {
+		atomic.AddInt32(&calls, 1)
+		return 0, 0, nil
+	}, log.NewEntry(log.New()))
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("err = %v, want context.Canceled", err)
+	}
+	if got := atomic.LoadInt32(&calls); got != 0 {
+		t.Fatalf("attempts after cancellation = %d, want 0", got)
 	}
 }

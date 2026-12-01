@@ -156,6 +156,15 @@ func RetryWithBackoff[T any](
 	var result T
 
 	for attempt := 0; attempt <= config.MaxRetries; attempt++ {
+		// Never start an attempt for a cancelled job: the context may have been
+		// cancelled before the first attempt, or at the same moment the backoff
+		// timer fired (select then picks either case).
+		if err := ctx.Err(); err != nil {
+			if lastErr != nil {
+				return result, lastErr
+			}
+			return result, err
+		}
 		result, lastStatusCode, lastErr = fn()
 		if lastErr == nil {
 			if attempt > 0 {
