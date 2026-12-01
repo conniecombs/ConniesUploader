@@ -34,55 +34,6 @@ var defaultPreRequestTransport = &http.Transport{
 	ForceAttemptHTTP2:     true,
 }
 
-// DoRequest performs a generic HTTP request with the given client.
-// Callers are responsible for setting service-specific headers (e.g. Referer).
-func DoRequest(ctx context.Context, client *http.Client, method, urlStr string, body io.Reader, contentType string) (*http.Response, error) {
-	var bodyBytes []byte
-	if body != nil {
-		var err error
-		bodyBytes, err = io.ReadAll(body)
-		if err != nil {
-			return nil, fmt.Errorf("failed to read request body: %w", err)
-		}
-	}
-
-	retryConfig := GetDefaultRetryConfig()
-	logger := log.WithFields(log.Fields{
-		"method": method,
-		"url":    urlStr,
-	})
-
-	return RetryWithBackoff(ctx, retryConfig, func() (*http.Response, int, error) {
-		var reqBody io.Reader
-		if bodyBytes != nil {
-			reqBody = bytes.NewReader(bodyBytes)
-		}
-
-		req, err := http.NewRequestWithContext(ctx, method, urlStr, reqBody)
-		if err != nil {
-			return nil, 0, err
-		}
-		req.Header.Set("User-Agent", DefaultUserAgent)
-		if contentType != "" {
-			req.Header.Set("Content-Type", contentType)
-		}
-
-		resp, err := client.Do(req)
-		if err != nil {
-			return nil, 0, err
-		}
-
-		for _, code := range retryConfig.RetryableHTTPCodes {
-			if resp.StatusCode == code {
-				_ = resp.Body.Close()
-				return nil, resp.StatusCode, &HTTPStatusError{StatusCode: resp.StatusCode}
-			}
-		}
-
-		return resp, resp.StatusCode, nil
-	}, logger)
-}
-
 type HTTPUploadResult struct {
 	URL   string
 	Thumb string

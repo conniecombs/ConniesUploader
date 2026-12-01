@@ -122,11 +122,6 @@ func NewProgressWriter(w io.Writer, totalBytes int64, filePath string) *core.Pro
 	return core.NewProgressWriter(w, totalBytes, filePath)
 }
 
-// doRequest wraps core.DoRequest using the package-level client.
-func doRequest(ctx context.Context, method, urlStr string, body io.Reader, contentType string) (*http.Response, error) {
-	return core.DoRequest(ctx, client, method, urlStr, body, contentType)
-}
-
 // executeHttpUpload wraps core.ExecuteHttpUpload using the package-level client.
 func executeHttpUpload(ctx context.Context, fp string, job *JobRequest) (string, string, error) {
 	return core.ExecuteHttpUpload(ctx, client, fp, job)

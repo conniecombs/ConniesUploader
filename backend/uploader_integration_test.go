@@ -13,6 +13,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/conniecombs/GolangVersion/core"
 )
 
 // setupTestClient initializes the HTTP client for testing
@@ -27,6 +29,13 @@ func setupTestClient() {
 			DisableKeepAlives:     true,
 		},
 	}
+}
+
+// sendGenericRequest sends one request through the generic request path the
+// app uses for non-upload HTTP calls (logins, forum posts, gallery calls).
+func sendGenericRequest(ctx context.Context, method, url string) error {
+	_, err := core.ExecuteGenericRequest(ctx, client, &core.GenericHttpRequestSpec{URL: url, Method: method}, &JobRequest{})
+	return err
 }
 
 // TestContextCancellation verifies that context timeout actually cancels HTTP requests
@@ -46,7 +55,7 @@ func TestContextCancellation(t *testing.T) {
 	defer cancel()
 
 	start := time.Now()
-	_, err := doRequest(ctx, "GET", hangingServer.URL, nil, "")
+	err := sendGenericRequest(ctx, "GET", hangingServer.URL)
 	duration := time.Since(start)
 
 	// Should fail with context error
@@ -118,7 +127,7 @@ func TestWorkerPoolConcurrency(t *testing.T) {
 			defer wg.Done()
 			for fp := range filesChan {
 				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-				_, _ = doRequest(ctx, "POST", server.URL, nil, "")
+				_ = sendGenericRequest(ctx, "POST", server.URL)
 				cancel()
 				_ = fp // Use fp
 			}
@@ -178,7 +187,7 @@ func TestTimeoutBehavior(t *testing.T) {
 	defer cancel()
 
 	start := time.Now()
-	_, err := doRequest(ctx, "GET", slowServer.URL, nil, "")
+	err := sendGenericRequest(ctx, "GET", slowServer.URL)
 	duration := time.Since(start)
 
 	if err == nil {
@@ -212,7 +221,7 @@ func TestNoGoroutineLeak(t *testing.T) {
 	// Perform 50 requests
 	for i := 0; i < 50; i++ {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		_, _ = doRequest(ctx, "GET", server.URL, nil, "")
+		_ = sendGenericRequest(ctx, "GET", server.URL)
 		cancel()
 	}
 
@@ -318,7 +327,7 @@ func TestConcurrentJobProcessing(t *testing.T) {
 			defer wg.Done()
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
-			_, _ = doRequest(ctx, "GET", server.URL, nil, "")
+			_ = sendGenericRequest(ctx, "GET", server.URL)
 		}()
 	}
 	wg.Wait()

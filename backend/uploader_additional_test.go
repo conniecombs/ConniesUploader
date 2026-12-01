@@ -79,9 +79,9 @@ func TestWaitForRateLimitContextTimeout(t *testing.T) {
 	}
 }
 
-// --- doRequest Tests ---
+// --- Generic request tests ---
 
-func TestDoRequestBasic(t *testing.T) {
+func TestGenericRequestBasic(t *testing.T) {
 	if testing.Short() {
 		t.Skip("Skipping HTTP test in short mode")
 	}
@@ -95,16 +95,12 @@ func TestDoRequestBasic(t *testing.T) {
 	initHTTPClient()
 	ctx := context.Background()
 
-	resp, err := doRequest(ctx, "GET", server.URL, nil, "")
-	if err != nil {
-		t.Errorf("doRequest() error = %v, want nil", err)
-	}
-	if resp == nil {
-		t.Error("doRequest() response is nil")
+	if err := sendGenericRequest(ctx, "GET", server.URL); err != nil {
+		t.Errorf("generic GET error = %v, want nil", err)
 	}
 }
 
-func TestDoRequestWithPost(t *testing.T) {
+func TestGenericRequestWithPost(t *testing.T) {
 	if testing.Short() {
 		t.Skip("Skipping HTTP test in short mode")
 	}
@@ -121,12 +117,8 @@ func TestDoRequestWithPost(t *testing.T) {
 	initHTTPClient()
 	ctx := context.Background()
 
-	resp, err := doRequest(ctx, "POST", server.URL, nil, "application/json")
-	if err != nil {
-		t.Errorf("doRequest() error = %v, want nil", err)
-	}
-	if resp == nil {
-		t.Error("doRequest() response is nil")
+	if err := sendGenericRequest(ctx, "POST", server.URL); err != nil {
+		t.Errorf("generic POST error = %v, want nil", err)
 	}
 }
 

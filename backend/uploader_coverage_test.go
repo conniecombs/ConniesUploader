@@ -6,6 +6,9 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -349,15 +352,22 @@ func TestOutputEventSerialization(t *testing.T) {
 
 // --- Context Cancellation Tests ---
 
-func TestDoRequestWithCancelledContext(t *testing.T) {
+func TestGenericRequestWithCancelledContextSendsNothing(t *testing.T) {
+	var hits int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&hits, 1)
+	}))
+	defer server.Close()
 	initHTTPClient()
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // Cancel immediately
 
-	_, err := doRequest(ctx, "GET", "https://example.com", nil, "")
-	if err == nil {
-		t.Error("doRequest should fail with cancelled context")
+	if err := sendGenericRequest(ctx, "GET", server.URL); err == nil {
+		t.Error("a generic request should fail with a cancelled context")
+	}
+	if got := atomic.LoadInt32(&hits); got != 0 {
+		t.Errorf("requests reaching the host = %d, want 0", got)
 	}
 }
 
