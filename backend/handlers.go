@@ -615,7 +615,13 @@ func handleGenerateThumb(job JobRequest) {
 	}
 
 	fp := job.Files[0]
-	f, err := os.Open(fp) // #nosec G304 -- path is validated before this action is issued.
+	// Same checks as uploads: no ".." components, a regular file (a named pipe
+	// would block the open forever), within the size limit.
+	if err := core.ValidateFilePath(fp); err != nil {
+		sendJobEvent(&job, OutputEvent{Type: "error", Msg: "Invalid file: " + err.Error()})
+		return
+	}
+	f, err := os.Open(fp) // #nosec G304 -- path validated just above.
 	if err != nil {
 		sendJobEvent(&job, OutputEvent{Type: "error", Msg: "File not found"})
 		return
