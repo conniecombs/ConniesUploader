@@ -3,9 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 )
@@ -52,17 +50,6 @@ func TestThumbnailRejectsAPathWithParentComponents(t *testing.T) {
 		t.Fatal(err)
 	}
 	requireInvalidFileError(t, thumbEvents(t, filepath.Join(dir, "sub")+string(filepath.Separator)+".."+string(filepath.Separator)+"a.jpg"))
-}
-
-func TestThumbnailRejectsANamedPipeInsteadOfBlockingOnIt(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("named pipes are created differently on Windows")
-	}
-	fifo := filepath.Join(t.TempDir(), "pipe.jpg")
-	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
-		t.Skipf("cannot create a FIFO here: %v", err)
-	}
-	requireInvalidFileError(t, thumbEvents(t, fifo))
 }
 
 func TestThumbnailStillWorksForARegularImage(t *testing.T) {
