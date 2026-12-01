@@ -37,6 +37,8 @@ Uploads and the sidecar
 - An upload no longer hangs on "Uploading" when a file's final status is lost under load: final events are never dropped, and the end of a batch settles every file.
 - Stop during a multi-file job's login cancels it at once instead of waiting up to 3 minutes, and files waiting for an upload slot are cancelled immediately.
 - A malformed request line no longer makes the sidecar repeat the same error forever and stop reading requests.
+- A thumbnail request for a named pipe no longer blocks a sidecar worker forever, and thumbnail paths get the same checks as uploads (no `..` components, regular files only).
+- A cancelled job never starts another retry attempt, including when cancellation arrives as the backoff wait ends.
 
 Hosts
 
@@ -86,9 +88,13 @@ Release process
 
 ### Changed
 
+- Plugin discovery keeps the first plugin for an id and reports a second one as a load error instead of letting discovery order decide; plugins without an id are rejected, and a reload starts from a clean state.
 - Sidecar protocol: besides the additions above, `{token}` substitution replaces only tokens with a known value, in one pass, and leaves other brace text as typed; retry decisions use the HTTP status code or the transport error type, never response text; uploads have no wall-clock limit; non-upload actions run on their own worker pool; `reset_cookies` clears only the request's site; per-file `{file_size}` and thumb-template `{url_no_ext}`/`{url_dot_ext}` tokens; `upload_order` result matching; requests are read as JSON lines.
 - "Assign to selected batches" in Gallery Manager no longer also sets the host-wide gallery pick, and a batch's gallery is sent only to the host it was chosen for.
 - On the Python upload path an upload is never re-sent after a server error other than 429 or 503 (for example a 502 after the host stored the image): the file fails with the host's message instead of risking a duplicate. ImageBam's gallery-creating session request is never retried, so it can never create two galleries.
+- Removed the unused `core.DoRequest`, which buffered whole request bodies in memory; its tests now exercise the generic request path the app uses.
+- CI runs the Go tests with the race detector on Linux.
+- Removed a crash log that had been committed by mistake (`crashlog.txt`).
 - Bumped app, build-script, and active plugin metadata to `3.2.0`.
 
 ## [3.1.3] - 2026-11-18
