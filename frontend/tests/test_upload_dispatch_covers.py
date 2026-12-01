@@ -87,3 +87,32 @@ def test_other_hosts_keep_a_separate_cover_job(manager):
 
     assert _job_files(bridge) == [["cover.jpg"], ["p1.jpg"]]
     assert bridge.sent[0]["config"]["thumbnail_size"] == "600"
+
+
+class GroupWithoutChosenCovers:
+    """A group whose covers come from the host's cover count, by position."""
+
+    def __init__(self, title, files):
+        self.title = title
+        self.files = list(files)
+
+
+def test_cover_count_picks_covers_by_their_position_in_the_group(manager):
+    um, bridge = manager
+    group = GroupWithoutChosenCovers(
+        "Set", ["/s/c1.jpg", "/s/c2.jpg", "/s/p1.jpg", "/s/c1.jpg", "/s/p2.jpg"]
+    )
+
+    um._dispatch_jobs(
+        # Upload order differs from group order; one file is not in the group.
+        {group: ["/s/p2.jpg", "/s/c2.jpg", "/s/extra.jpg", "/s/c1.jpg", "/s/p1.jpg"]},
+        {"service": "pixhost.cc", "pix_cover_count": 2, "legacy_upload_parsing": True},
+        {},
+    )
+
+    # Covers are the group's first two files (a repeated path keeps its first
+    # position); everything else, including a file outside the group, is standard.
+    assert _job_files(bridge) == [
+        ["c2.jpg", "c1.jpg"],
+        ["p2.jpg", "extra.jpg", "p1.jpg"],
+    ]

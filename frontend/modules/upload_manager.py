@@ -566,15 +566,17 @@ class UploadManager:
                     cover_cnt = self._cover_count_for_service(group_cfg)
                     covers = []
                     standards = []
+                    # Each file's first position in the group, looked up once
+                    # instead of a list.index() scan per file.
+                    positions: Dict[str, int] = {}
+                    for position, group_file in enumerate(group_obj.files):
+                        positions.setdefault(group_file, position)
 
                     for file_path in files:
-                        try:
-                            idx = group_obj.files.index(file_path)
-                            if idx < cover_cnt:
-                                covers.append(file_path)
-                            else:
-                                standards.append(file_path)
-                        except ValueError:
+                        idx = positions.get(file_path)
+                        if idx is not None and idx < cover_cnt:
+                            covers.append(file_path)
+                        else:
                             standards.append(file_path)
                 else:
                     cover_set = set(explicit_covers)
