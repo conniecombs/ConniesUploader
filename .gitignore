@@ -75,6 +75,7 @@ Output/
 logs/
 *.log
 crash_log*.log
+crashlog*.txt
 .coverage
 .coverage.*
 htmlcov/
