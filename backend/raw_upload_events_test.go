@@ -57,7 +57,7 @@ func eventsForFile(events []OutputEvent, fp string) []OutputEvent {
 	return matched
 }
 
-func TestRawUploadJobEmitsTheRawResultThenUploaded(t *testing.T) {
+func TestRawUploadJobEmitsUploadedBeforeTheRawResult(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		w.WriteHeader(http.StatusAccepted)
@@ -92,11 +92,11 @@ func TestRawUploadJobEmitsTheRawResultThenUploaded(t *testing.T) {
 		}
 	}
 	if len(sequence) < 2 {
-		t.Fatalf("file events = %v, want a raw result and Uploaded (all events %+v)", sequence, events)
+		t.Fatalf("file events = %v, want Uploaded and a raw result (all events %+v)", sequence, events)
 	}
 	tail := sequence[len(sequence)-2:]
-	if tail[0] != "result" || tail[1] != "status:Uploaded" {
-		t.Fatalf("file events end %v, want [result status:Uploaded] (all %v)", tail, sequence)
+	if tail[0] != "status:Uploaded" || tail[1] != "result" {
+		t.Fatalf("file events end %v, want [status:Uploaded result] (all %v)", tail, sequence)
 	}
 	for _, step := range sequence {
 		if step == "status:Done" {

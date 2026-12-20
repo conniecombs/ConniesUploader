@@ -407,11 +407,10 @@ func processFileGenericCtx(parent context.Context, fp string, job *JobRequest) {
 	}
 }
 
-// processRawFileCtx uploads one file of a raw job and reports the host's
-// answer as a result event with response_body, status_code and final_url,
-// then the non-terminal status "Uploaded". Python parses the answer and ends
-// the file with Done or Failed. Transport failures end it here with Failed,
-// a batch cancel with Cancelled.
+// processRawFileCtx uploads one file of a raw job. It reports the non-terminal
+// status "Uploaded" before sending the host's response_body, status_code and
+// final_url to Python, where parsing can immediately finish the file. Transport
+// failures end it here with Failed, a batch cancel with Cancelled.
 func processRawFileCtx(parent context.Context, fp string, job *JobRequest) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
@@ -457,6 +456,7 @@ func processRawFileCtx(parent context.Context, fp string, job *JobRequest) {
 		sendJobEvent(job, OutputEvent{Type: "error", FilePath: fp, Msg: res.err.Error()})
 		return
 	}
+	sendJobEvent(job, OutputEvent{Type: "status", FilePath: fp, Status: "Uploaded"})
 	sendJobEvent(job, OutputEvent{
 		Type:     "result",
 		FilePath: fp,
@@ -466,7 +466,6 @@ func processRawFileCtx(parent context.Context, fp string, job *JobRequest) {
 			"final_url":     res.result.FinalURL,
 		},
 	})
-	sendJobEvent(job, OutputEvent{Type: "status", FilePath: fp, Status: "Uploaded"})
 }
 
 // ---------------------------------------------------------------------------
