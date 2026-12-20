@@ -364,7 +364,7 @@ class SiteSidecar(FakeSidecar):
     A transport request on a session uses that session's own cookies and
     follows redirects, as Go's client does; a non-2xx answer fails with
     "HTTP <code>: <body>". Each raw upload job runs on a thread and reports
-    the host's answer per file (result, then Uploaded), or Failed with
+    the host's answer per file (Uploaded, then the raw result), or Failed with
     body_sent for a lost answer, then batch_complete.
     """
 
@@ -444,8 +444,8 @@ class SiteSidecar(FakeSidecar):
                 "status_code": str(reply.status),
                 "final_url": request["url"],
             }
-            self.emit({"id": job_id, "type": "result", "file": fp, "data": data})
             self.emit({"id": job_id, "type": "status", "file": fp, "status": "Uploaded"})
+            self.emit({"id": job_id, "type": "result", "file": fp, "data": data})
         self.emit({"id": job_id, "type": "batch_complete", "status": "done"})
 
 

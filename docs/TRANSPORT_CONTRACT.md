@@ -178,12 +178,12 @@ for it, and substitutes no `{token}`s:
   the file. Values are sent exactly as given. A file without an entry fails
   with `missing upload request`; a malformed entry with
   `invalid upload request: …`.
-- For each file the host answered, whatever the HTTP status, Go emits a
-  result and then the non-terminal status `Uploaded`:
+- For each file the host answered, whatever the HTTP status, Go emits the
+  non-terminal status `Uploaded` before sending the raw result to Python:
 
   ```json
-  {"id": "…", "type": "result", "file": "/in/a.jpg", "data": {"response_body": "…", "status_code": "200", "final_url": "https://example.host/upload"}}
   {"id": "…", "type": "status", "file": "/in/a.jpg", "status": "Uploaded"}
+  {"id": "…", "type": "result", "file": "/in/a.jpg", "data": {"response_body": "…", "status_code": "200", "final_url": "https://example.host/upload"}}
   ```
 
   Python decides success or failure and ends the file with `Done` or a
@@ -311,8 +311,8 @@ failed ("no result received from sidecar"). Python's sidecar bridge never
 drops a terminal event (`result`, raw results included, `error`, `status`
 `Done`/`Failed`/`Cancelled`, `batch_complete`): when a listener's queue is
 full it waits for room. Only progress events and other statuses are dropped
-under load; `Uploaded` is one of those, since a file's raw `result` already
-arrived and only a row label depends on it.
+under load. `Uploaded` only affects a row label. The raw `result` drives
+parsing and completion.
 
 An upload is `Done` only when it produced a viewer link. A non-2xx upload
 response, a non-2xx answer to the response parser's `follow_up_request`, a
