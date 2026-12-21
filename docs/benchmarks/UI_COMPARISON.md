@@ -1,5 +1,10 @@
 # Queue prototype evaluation
 
+**Historical baseline.** The prototype has since become the starting point
+for the [optional Qt upload window](../guides/QT_PREVIEW.md). The offline demo
+and benchmark now import its queue view. The numbers below describe the
+original experiment, before adding production controls.
+
 The comparison uses the queue on `WorkingBranch` at `cd9df16`, including
 incremental counters. The proposed migration plan calls this experiment
 [Phase 0](../plans/PYSIDE6_UI_MIGRATION_PLAN.md#5-phases). It is Phase 3

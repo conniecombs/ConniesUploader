@@ -329,6 +329,22 @@ pip install -r requirements.txt
 python main.py
 ```
 
+### Optional PySide6 interface
+
+Tk remains the default. For the Qt preview, follow the development steps
+above, then run these commands in the same `frontend` environment.
+
+```console
+python -m pip install -r requirements-qt.txt
+python main.py --ui qt
+```
+
+**Start upload sends real files to the selected host.** To practice without
+sending files, use the [offline queue demo](docs/benchmarks/UI_COMPARISON.md).
+Launch with `--ui tk` for gallery management, template editing, forum posting
+and scheduled posts. See [Qt preview scope and testing](docs/guides/QT_PREVIEW.md)
+for settings, supported workflows and optional packaging.
+
 ## Usage
 
 1. Set service credentials from `Tools > Set Credentials`.

@@ -5,7 +5,6 @@
 import sys
 import os
 import platform
-from tkinter import messagebox
 from loguru import logger
 
 if platform.system() == "Windows":
@@ -25,6 +24,8 @@ else:
 class ContextUtils:
     @staticmethod
     def install_menu():
+        from tkinter import messagebox
+
         if platform.system() != "Windows":
             return
         try:
@@ -50,6 +51,8 @@ class ContextUtils:
 
     @staticmethod
     def remove_menu():
+        from tkinter import messagebox
+
         if platform.system() != "Windows":
             return
         try:

@@ -3,6 +3,12 @@
 
 """CoverHelpers behavior for the main window."""
 
+from modules.group_output import (
+    cover_files_for_group,
+    ordered_group_files,
+    thumbnail_size_for_service,
+)
+
 from .common import (  # noqa: F401
     Any,
     AutoPoster,
@@ -58,22 +64,7 @@ class CoverHelpersMixin:
     def _thumbnail_size_for_service(
         self, service_id: str, settings: Optional[Dict[str, Any]] = None
     ) -> str:
-        service_id = config.normalize_service_id(service_id)
-        settings = settings or self.settings
-        if service_id == "imx.to":
-            return str(settings.get("imx_thumb", "180"))
-        if service_id == config.PIXHOST_SERVICE_ID:
-            return str(settings.get("pix_thumb", "200"))
-        if service_id == "turboimagehost":
-            return str(settings.get("turbo_thumb", "200"))
-        if service_id == "vipr.im":
-            thumb_size = str(settings.get("vipr_thumb", "170x170"))
-            return thumb_size.split("x")[0] if "x" in thumb_size else thumb_size
-        if service_id == "imagebam.com":
-            return str(settings.get("imagebam_thumb", "180"))
-        if service_id == "imgur.com":
-            return str(settings.get("imgur_thumb", settings.get("thumbnail_size", "m")))
-        return "250"
+        return thumbnail_size_for_service(service_id, settings or self.settings)
 
     def _auto_cover_count_for_current_service(self) -> int:
         service_id = (
@@ -116,25 +107,8 @@ class CoverHelpersMixin:
             return
         self._refresh_cover_buttons(group)
 
-    def _cover_files_for_group(self, group: Any) -> List[str]:
-        cover_filepaths = getattr(group, "cover_filepaths", None)
-        if callable(cover_filepaths):
-            return list(cover_filepaths())
-
-        cover_files = getattr(group, "cover_files", [])
-        cover_set = set(cover_files or [])
-        return [filepath for filepath in getattr(group, "files", []) if filepath in cover_set]
-
-    def _ordered_group_files_for_output(self, group: Any) -> List[str]:
-        files = list(getattr(group, "files", []))
-        cover_files = self._cover_files_for_group(group)
-        if not cover_files:
-            return files
-
-        cover_set = set(cover_files)
-        return [filepath for filepath in files if filepath in cover_set] + [
-            filepath for filepath in files if filepath not in cover_set
-        ]
+    _cover_files_for_group = staticmethod(cover_files_for_group)
+    _ordered_group_files_for_output = staticmethod(ordered_group_files)
 
     def _is_cover_file(self, filepath: str, group: Optional[Any] = None) -> bool:
         group = group or self.file_widgets.get(filepath, {}).get("group")

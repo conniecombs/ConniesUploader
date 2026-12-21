@@ -4,8 +4,6 @@
 """Credential management for image hosting services."""
 
 import keyring
-import customtkinter as ctk
-from tkinter import messagebox
 from typing import Dict, Callable, Optional
 from modules import config
 
@@ -184,6 +182,9 @@ class CredentialsManager:
             parent: Parent window
             on_save_callback: Optional callback to run after saving credentials
         """
+        import customtkinter as ctk
+        from tkinter import messagebox
+
         # Load current credentials
         current_creds = cls.load_all_credentials()
 

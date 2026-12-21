@@ -292,6 +292,7 @@ build_executable() {
         --workpath "../build" \
         --specpath "../packaging" \
         --collect-all tkinterdnd2 \
+        --exclude-module modules.ui_qt --exclude-module PySide6 --exclude-module shiboken6 \
         --collect-submodules modules.plugins \
         --hidden-import modules.plugins.imx \
         --hidden-import modules.plugins.pixhost \

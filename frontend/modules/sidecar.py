@@ -18,8 +18,9 @@ import sys
 import threading
 import time
 import uuid
+from contextlib import closing
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, TextIO, Tuple
 
 from loguru import logger
 
@@ -231,9 +232,15 @@ class SidecarBridge:
         if proc is None or proc.stdout is None:
             return
 
+        # Only the reader closes its own pipe. Closing from shutdown could
+        # block on readline if another process inherited the write end.
+        with closing(proc.stdout) as stream:
+            self._read_events(stream, generation)
+
+    def _read_events(self, stream: TextIO, generation: int) -> None:
         while not self._shutdown_requested.is_set():
             try:
-                line = proc.stdout.readline()
+                line = stream.readline()
             except OSError as exc:
                 logger.error(f"Sidecar stdout read failed: {exc}")
                 self._process_exited(generation)

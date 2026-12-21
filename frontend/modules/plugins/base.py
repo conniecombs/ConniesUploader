@@ -4,11 +4,11 @@
 # modules/plugins/base.py
 import abc
 from typing import TYPE_CHECKING, Dict, Any, Tuple, Optional, List
-import customtkinter as ctk
 
 from ..upload_results import UploadResult
 
 if TYPE_CHECKING:  # pragma: no cover - imports for type hints only
+    import customtkinter as ctk
     from ..transport import TransportResponse, UploadTransport
     from ..upload_sessions import SessionState
 
@@ -183,7 +183,7 @@ class ImageHostPlugin(abc.ABC):
 
     # --- LEGACY: Manual UI Methods (Backward Compatible) ---
 
-    def render_settings(self, parent: ctk.CTkFrame, current_settings: Dict[str, Any]) -> Any:
+    def render_settings(self, parent: "ctk.CTkFrame", current_settings: Dict[str, Any]) -> Any:
         """
         Draws the settings widgets into 'parent'.
         Returns a 'ui_handle' (object/dict) containing the Tkinter variables

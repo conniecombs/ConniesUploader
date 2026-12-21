@@ -3,7 +3,7 @@
 
 """UploadChecks behavior for the main window."""
 
-import tempfile
+from modules import queue_inputs
 
 from modules.imx_api import ImxApiError, validate_gallery_name
 from modules.plugins.base import uses_python_upload_parsing
@@ -361,26 +361,9 @@ class UploadChecksMixin:
         pending_by_group: Dict[Any, List[str]],
         issues: List[str],
     ) -> None:
-        limits = plugin.metadata.get("limits", {})
-        allowed = tuple(
-            str(ext).lower() for ext in limits.get("allowed_formats", file_handler.VALID_EXTENSIONS)
+        invalid_files, invalid_file_paths = queue_inputs.check_upload_files(
+            plugin, pending_by_group
         )
-        max_size = int(limits.get("max_file_size", config.MAX_FILE_SIZE))
-
-        invalid_files: List[str] = []
-        invalid_file_paths: List[str] = []
-        for files in pending_by_group.values():
-            for file_path in files:
-                name = os.path.basename(file_path)
-                try:
-                    if not os.path.isfile(file_path):
-                        raise ValueError("file is missing or not accessible")
-                    if allowed and not file_path.lower().endswith(allowed):
-                        raise ValueError(f"not supported by {plugin.name}")
-                    file_handler.validate_file_size(file_path, max_size)
-                except Exception as exc:
-                    invalid_files.append(f"{name}: {exc}")
-                    invalid_file_paths.append(file_path)
 
         if invalid_files:
             file_issue_texts = ["Some queued files are not ready:"]
@@ -631,11 +614,7 @@ class UploadChecksMixin:
                 issues.append(f"{label} is not writable: {exc}")
                 self.preflight_action_folders.append({"label": label, "path": folder})
 
-    def _assert_folder_writable(self, folder: str) -> None:
-        os.makedirs(folder, exist_ok=True)
-        with tempfile.NamedTemporaryFile(dir=folder, prefix=".conniesuploader_") as handle:
-            handle.write(b"ok")
-            handle.flush()
+    _assert_folder_writable = staticmethod(queue_inputs.assert_folder_writable)
 
     def _preflight_issues_need_credentials(self, issues: List[str]) -> bool:
         credential_words = ("credential", "client id", "access token", "password", "api key")

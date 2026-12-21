@@ -4,12 +4,33 @@
 """Ordered, single-owner upload batches. No widgets, threads or network calls."""
 
 from dataclasses import dataclass, replace
+from math import isfinite
 from typing import Iterable
 
 IN_FLIGHT = frozenset({"queued", "uploading"})
 TERMINAL = frozenset({"success", "failed", "cancelled"})
 GENERIC_FAILURE = "Upload failed without more detail."
 NO_LINK = "Host returned no link"
+
+
+def normalize_progress_value(value: object) -> float | None:
+    """Return a fraction for sidecar percentage, byte or legacy numeric progress."""
+    try:
+        if isinstance(value, dict) and value.get("percentage") is not None:
+            # This field always uses 0..100, even during the first percent.
+            progress = float(value["percentage"]) / 100
+        elif isinstance(value, dict) and value.get("progress") is None:
+            total = float(value.get("total_bytes"))
+            if not isfinite(total) or total <= 0:
+                return None
+            progress = float(value.get("bytes_transferred")) / total
+        else:
+            progress = float(value["progress"] if isinstance(value, dict) else value)
+            if progress > 1:
+                progress /= 100
+    except (TypeError, ValueError, OverflowError):
+        return None
+    return max(0.0, min(1.0, progress)) if isfinite(progress) else None
 
 
 def terminal_state(status: str) -> str | None:
@@ -134,6 +155,13 @@ class UploadBatch:
         item = self._items[path]
         if item.unsuccessful or item.state in IN_FLIGHT:
             self._replace(path, UploadItem())
+
+    def rollback(self, path: str, previous: UploadItem) -> None:
+        """Restore the pre-dispatch state without undoing a terminal event."""
+        if self._items[path].state in IN_FLIGHT and (
+            previous.state == "pending" or previous.unsuccessful
+        ):
+            self._replace(path, previous)
 
     def record_result(self, path: str, viewer: str, thumb: str) -> UploadItem:
         item = self._items[path]

@@ -11,7 +11,6 @@ import sys
 from importlib.util import find_spec
 from pathlib import Path
 
-
 REQUIRED_FRONTEND_MODULES = ("customtkinter", "tkinterdnd2")
 
 
@@ -56,6 +55,12 @@ def _tkinterdnd_tcl_problem() -> str | None:
 
 
 def _frontend_runtime_problem() -> str | None:
+    from ui_choice import select_ui
+
+    if select_ui(sys.argv[1:])[0] == "qt":
+        if find_spec("PySide6") is None:
+            return "Qt requires frontend/requirements-qt.txt"
+        return None
     missing_module = _missing_frontend_dependency()
     if missing_module is not None:
         return f"No module named {missing_module!r}"
@@ -74,7 +79,12 @@ def _relaunch_with_repo_venv_if_needed(repo_root: Path, launcher_path: Path) -> 
             [str(venv_python), str(launcher_path), *sys.argv[1:]],
         )
 
-    requirements = repo_root / "frontend" / "requirements.txt"
+    from ui_choice import select_ui
+
+    ui, _ = select_ui(sys.argv[1:])
+    requirements = (
+        repo_root / "frontend" / ("requirements-qt.txt" if ui == "qt" else "requirements.txt")
+    )
     raise RuntimeError(
         f"Frontend runtime unavailable: {runtime_problem}. Install frontend dependencies with "
         f'"{sys.executable}" -m pip install -r "{requirements}", or run '
@@ -91,9 +101,14 @@ def main() -> None:
     if not frontend_main.exists():
         raise FileNotFoundError(f"Frontend entry point not found: {frontend_main}")
 
-    _relaunch_with_repo_venv_if_needed(repo_root, launcher_path)
-
     sys.path.insert(0, str(frontend_root))
+    _relaunch_with_repo_venv_if_needed(repo_root, launcher_path)
+    from ui_choice import select_ui
+
+    ui, paths = select_ui(sys.argv[1:])
+    if ui == "qt":
+        # Resolve shell-relative file arguments before switching to the app directory.
+        sys.argv[1:] = ["--ui", "qt", *(os.path.abspath(p) for p in paths)]
     os.chdir(frontend_root)
     sys.argv[0] = str(frontend_main)
     runpy.run_path(str(frontend_main), run_name="__main__")

@@ -193,6 +193,8 @@ def get_folder_batches(
     mode: FolderMode,
     validate_size: bool = True,
     rejected: Optional[List[Tuple[str, str]]] = None,
+    *,
+    cancelled=None,
 ) -> dict[Path, List[str]]:
     """Walk once, grouping by relative folder, first subfolder, or selected root.
 
@@ -213,6 +215,8 @@ def get_folder_batches(
 
     try:
         for root, dirs, filenames in os.walk(base_dir, followlinks=False):
+            if cancelled is not None and cancelled.is_set():
+                return {}
             dirs[:] = [d for d in dirs if not (Path(root) / d).is_symlink()]
             relative = Path(root).relative_to(base_dir)
             if mode == "recursive":
@@ -225,6 +229,8 @@ def get_folder_batches(
                 continue
 
             for filename in filenames:
+                if cancelled is not None and cancelled.is_set():
+                    return {}
                 if not filename.lower().endswith(VALID_EXTENSIONS):
                     continue
 

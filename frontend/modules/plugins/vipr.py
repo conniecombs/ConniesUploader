@@ -13,9 +13,8 @@ Includes custom gallery refresh button functionality.
 
 import re
 import threading
-from typing import Dict, Any, List
+from typing import TYPE_CHECKING, Dict, Any, List
 
-import customtkinter as ctk
 from bs4 import BeautifulSoup
 from .base import ImageHostPlugin
 from . import helpers
@@ -31,8 +30,10 @@ from ..upload_results import (
     truncate_text,
     upload_failure,
 )
-from ..widgets import MouseWheelComboBox
 from loguru import logger
+
+if TYPE_CHECKING:
+    import customtkinter as ctk
 
 # Vipr's site. Login, the home page and the upload result form all live here;
 # the upload itself goes to the endpoint the home page's upload form names.
@@ -214,7 +215,7 @@ class ViprPlugin(ImageHostPlugin):
 
         return errors
 
-    def render_settings(self, parent: ctk.CTkFrame, current_settings: Dict[str, Any]):
+    def render_settings(self, parent: "ctk.CTkFrame", current_settings: Dict[str, Any]):
         """
         Custom render to include gallery refresh button.
 
@@ -222,6 +223,8 @@ class ViprPlugin(ImageHostPlugin):
         that can't be expressed in schema (interactive button + dynamic dropdown).
         """
         # First, render the schema-based fields
+        import customtkinter as ctk
+        from ..widgets import MouseWheelComboBox
         from .schema_renderer import SchemaRenderer
 
         renderer = SchemaRenderer()

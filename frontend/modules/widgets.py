@@ -5,6 +5,7 @@ import customtkinter as ctk
 from tkinter import ttk
 
 from . import config
+from . import host_settings
 
 
 class ScrollableFrame(ctk.CTkScrollableFrame):
@@ -100,47 +101,7 @@ class ServiceSettingsView:
     Accepts the main `app` instance to attach variables to, preserving the existing data model.
     """
 
-    SERVICE_ALIASES = {
-        "imx.to": {
-            "thumbnail_size": "imx_thumb",
-            "thumbnail_format": "imx_format",
-            "cover_count": "imx_cover_count",
-            "save_links": "imx_links",
-            "gallery_id": "imx_gallery_id",
-        },
-        config.PIXHOST_SERVICE_ID: {
-            "content_type": "pix_content",
-            "thumbnail_size": "pix_thumb",
-            "cover_count": "pix_cover_count",
-            "save_links": "pix_links",
-            "gallery_hash": "pix_gallery_hash",
-        },
-        "turboimagehost": {
-            "thumbnail_size": "turbo_thumb",
-            "cover_count": "turbo_cover_count",
-            "save_links": "turbo_links",
-            "gallery_id": "turbo_gallery_id",
-        },
-        "vipr.im": {
-            "thumbnail_size": "vipr_thumb",
-            "cover_count": "vipr_cover_count",
-            "save_links": "vipr_links",
-            "vipr_gallery_name": "vipr_gallery_name",
-            "vipr_gal_id": "vipr_gal_id",
-        },
-        "imagebam.com": {
-            "content_type": "imagebam_content",
-            "thumbnail_size": "imagebam_thumb",
-            "gallery_id": "imagebam_gallery_id",
-        },
-        "imgur.com": {
-            "thumbnail_size": "imgur_thumb",
-            "content_type": "imgur_content",
-            "save_links": "imgur_links",
-            "album_id": "imgur_album_id",
-            "title": "imgur_title",
-        },
-    }
+    SERVICE_ALIASES = host_settings.SERVICE_ALIASES
 
     def __init__(self, parent, app, plugin_manager=None):
         self.parent = parent
@@ -265,17 +226,7 @@ class ServiceSettingsView:
             self._install_legacy_aliases(service_id, handle)
 
     def _settings_for_service(self, service_id):
-        service_id = config.normalize_service_id(service_id)
-        settings = dict(getattr(self.app, "settings", {}) or {})
-        # Plain schema keys (gallery_id, thumbnail_size, ...) were saved for the
-        # host selected at the time; another host must not inherit them.
-        saved_service = config.normalize_service_id(settings.get("service", ""))
-        for schema_key, legacy_key in self.SERVICE_ALIASES.get(service_id, {}).items():
-            if legacy_key in settings:
-                settings[schema_key] = settings[legacy_key]
-            elif saved_service != service_id:
-                settings.pop(schema_key, None)
-        return settings
+        return host_settings.settings_for_service(getattr(self.app, "settings", {}), service_id)
 
     def _install_legacy_aliases(self, service_id, handle):
         service_id = config.normalize_service_id(service_id)

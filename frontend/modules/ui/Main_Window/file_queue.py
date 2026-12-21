@@ -3,6 +3,8 @@
 
 """FileQueue behavior for the main window."""
 
+from modules import queue_inputs
+
 from .common import (  # noqa: F401
     Any,
     AutoPoster,
@@ -200,80 +202,8 @@ class FileQueueMixin:
             except queue.Full:
                 continue
 
-    @staticmethod
-    def _empty_import_result() -> Dict[str, Any]:
-        return {
-            "folder_batches": [],
-            "misc_files": [],
-            "folder_count": 0,
-            "file_count": 0,
-            "rejected_details": [],
-            "empty_folders": [],
-        }
-
-    def _scan_import_inputs(
-        self, inputs: List[str], folder_mode: file_handler.FolderMode = "single"
-    ) -> Dict[str, Any]:
-        result = self._empty_import_result()
-
-        for path in inputs:
-            logger.debug(f"   Processing: {path}")
-
-            if os.path.isdir(path):
-                folder_name = os.path.basename(path.rstrip(os.sep)) or path
-                logger.info(f"   📂 Scanning folder: {folder_name}")
-                try:
-                    rejected_in_folder = []
-                    batches = file_handler.get_folder_batches(
-                        path, folder_mode, rejected=rejected_in_folder
-                    )
-                    for rejected_path, reason in rejected_in_folder:
-                        result["rejected_details"].append(
-                            f"{os.path.basename(rejected_path)}: {reason}"
-                        )
-                    for batch in sorted(batches, key=lambda p: config.natural_sort_key(str(p))):
-                        files_in_folder = batches[batch]
-                        files_in_folder.sort(key=config.natural_sort_key)
-                        logger.info(f"      ✓ Found {len(files_in_folder)} valid image(s)")
-                        result["folder_batches"].append(
-                            (batch.name or folder_name, files_in_folder)
-                        )
-                        result["folder_count"] += 1
-                        result["file_count"] += len(files_in_folder)
-                    if not batches and not rejected_in_folder:
-                        logger.warning(f"      ⚠ No valid images in folder: {folder_name}")
-                        result["empty_folders"].append(folder_name)
-                except Exception as e:
-                    logger.error(f"      ✗ Error scanning folder {folder_name}: {e}", exc_info=True)
-                    result["rejected_details"].append(f"{folder_name}: could not scan folder ({e})")
-
-            elif os.path.isfile(path):
-                if path.lower().endswith(file_handler.VALID_EXTENSIONS):
-                    try:
-                        file_handler.validate_file_size(path)
-                        logger.debug(f"      ✓ Valid image file: {os.path.basename(path)}")
-                        # Same path form as folder scans, so duplicates are detected.
-                        result["misc_files"].append(file_handler.canonical_path(path))
-                        result["file_count"] += 1
-                    except Exception as e:
-                        logger.warning(f"      ⚠ Rejected file {os.path.basename(path)}: {e}")
-                        result["rejected_details"].append(f"{os.path.basename(path)}: {e}")
-                else:
-                    ext = os.path.splitext(path)[1]
-                    logger.warning(
-                        f"      ⚠ Rejected (invalid extension): {os.path.basename(path)} ({ext})"
-                    )
-                    result["rejected_details"].append(
-                        f"{os.path.basename(path)}: unsupported extension {ext or '(none)'}"
-                    )
-            else:
-                logger.warning(f"      ⚠ Path does not exist or is not accessible: {path}")
-                result["rejected_details"].append(
-                    f"{os.path.basename(path) or path}: not found or inaccessible"
-                )
-
-        result["misc_files"].sort(key=config.natural_sort_key)
-        return result
+    _empty_import_result = staticmethod(queue_inputs.empty_import_result)
+    _scan_import_inputs = staticmethod(queue_inputs.scan_import_inputs)
 
     def _handle_import_complete(
         self,

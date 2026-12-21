@@ -3,11 +3,11 @@
 
 """Runtime behavior for the main window."""
 
-import re
-import urllib.parse
-from dataclasses import dataclass
-
-from modules.upload_queue import IN_FLIGHT
+from modules.group_output import direct_image_url  # noqa: F401 - compatibility export
+from modules.group_output import linked_images, write_new_text_file
+from modules.output_files import OutputSave as _OutputSave, failure_report
+from modules.upload_galleries import finalize_pixhost_galleries
+from modules.upload_queue import IN_FLIGHT, normalize_progress_value
 
 from .common import (  # noqa: F401
     Any,
@@ -58,88 +58,6 @@ from .common import (  # noqa: F401
     viper_storage,
     viper_ui,
 )
-
-_PIXHOST_HOST = re.compile(r"^(?:t(?P<shard>\d+)|img\d*)\.pixhost\.(?:to|cc)$")
-
-
-def direct_image_url(service_id: str, viewer_url: str, thumb_url: str) -> str:
-    """Return a URL that is an image, for ``#direct_url#`` and ``#all_full_images#``.
-
-    The full-size image is derived where the host's URL scheme is known:
-    IMX ``.../u/t/...`` becomes ``.../u/i/...`` and Pixhost
-    ``tN.pixhost.to/thumbs/...`` becomes ``imgN.pixhost.to/images/...``.
-    Imgur's link (``i.imgur.com/<id>.<ext>``) is already the full image; its
-    thumbnail is ``<id><size letter>.<ext>``. Otherwise the thumbnail image is
-    used: the viewer URL is a web page, which an ``[img]`` tag cannot show.
-    """
-    thumb_url = str(thumb_url or "").strip()
-    parts = urllib.parse.urlsplit(thumb_url)
-    host = (parts.hostname or "").lower()
-    service = config.normalize_service_id(service_id)
-
-    if service == "imgur.com":
-        viewer_url = str(viewer_url or "").strip()
-        if (urllib.parse.urlsplit(viewer_url).hostname or "").lower() == "i.imgur.com":
-            return viewer_url
-
-    if service == "imx.to" and "/t/" in parts.path:
-        path = parts.path.replace("/t/", "/i/", 1)
-        return urllib.parse.urlunsplit(parts._replace(path=path))
-
-    pixhost = _PIXHOST_HOST.match(host)
-    if pixhost and parts.path.startswith("/thumbs/"):
-        shard = pixhost.group("shard")
-        image_host = f"img{shard}.{host.split('.', 1)[1]}" if shard is not None else host
-        netloc = parts.netloc.lower().replace(host, image_host, 1)
-        path = "/images/" + parts.path[len("/thumbs/") :]
-        return urllib.parse.urlunsplit(parts._replace(netloc=netloc, path=path))
-
-    return thumb_url
-
-
-@dataclass(eq=False)
-class _OutputSave:
-    """Keep the rendered content and unfinished writes, never a posting request."""
-
-    group: Any
-    run_files: List[str]
-    directory: str
-    history_directory: str
-    stem: str
-    text: str
-    links: str = ""
-    report: bool = False
-    path: str = ""
-
-
-def write_new_text_file(directory: str, stem: str, tail: str, text: str) -> str:
-    """Write ``text`` to a new file ``directory/stem + tail`` and return its path.
-
-    An existing file is never replaced: on a name collision the stem gets a
-    numeric suffix (``_2``, ``_3``, ...). The file is created exclusively, so
-    two batches finishing in the same minute cannot race for one name.
-    """
-    os.makedirs(directory, exist_ok=True)
-    for attempt in range(1, 10000):
-        suffix = "" if attempt == 1 else f"_{attempt}"
-        path = os.path.join(directory, f"{stem}{suffix}{tail}")
-        try:
-            handle = open(path, "x", encoding="utf-8")
-        except FileExistsError:
-            continue
-        try:
-            with handle:
-                handle.write(text)
-        except (OSError, UnicodeError):
-            # This attempt owns the newly created path. Do not leave a
-            # truncated output that looks like a successful save.
-            try:
-                os.remove(path)
-            except OSError as exc:
-                logger.warning(f"Could not remove incomplete output {path}: {exc}")
-            raise
-        return path
-    raise FileExistsError(f"No free file name for {stem}{tail} in {directory}")
 
 
 class RuntimeMixin:
@@ -609,28 +527,7 @@ class RuntimeMixin:
             return "Failed"
         return text
 
-    def _normalize_progress_value(self, value: Any) -> Optional[float]:
-        raw_value = value
-        if isinstance(value, dict):
-            raw_value = value.get("percentage")
-            if raw_value is None:
-                raw_value = value.get("progress")
-            if raw_value is None:
-                bytes_done = value.get("bytes_transferred")
-                total_bytes = value.get("total_bytes")
-                try:
-                    raw_value = (float(bytes_done) / float(total_bytes)) * 100.0
-                except (TypeError, ValueError, ZeroDivisionError):
-                    return None
-
-        try:
-            progress = float(raw_value)
-        except (TypeError, ValueError):
-            return None
-
-        if progress > 1.0:
-            progress /= 100.0
-        return max(0.0, min(1.0, progress))
+    _normalize_progress_value = staticmethod(normalize_progress_value)
 
     def _recheck_group_output(self, group) -> None:
         """Give a batch its output once removing rows left only successful uploads.
@@ -714,41 +611,7 @@ class RuntimeMixin:
 
         threading.Thread(target=_fin, daemon=True).start()
 
-    @staticmethod
-    def _finalize_pixhost_galleries(galleries: List[Dict[str, Any]]) -> List[Tuple[str, str]]:
-        """Finalize registered Pixhost galleries (worker thread); returns activity lines."""
-        finalization_events = []
-        for gal in galleries:
-            gallery_hash = str(gal.get("gallery_hash", "") or "")
-            gallery_name = str(gal.get("gallery_name", "") or gallery_hash)
-            try:
-                ok = api.finalize_pixhost_gallery(
-                    gal.get("gallery_upload_hash", ""),
-                    gal.get("gallery_hash", ""),
-                )
-                if ok:
-                    finalization_events.append(
-                        (
-                            f"Pixhost gallery finalized: {gallery_name} ({gallery_hash}).",
-                            "success",
-                        )
-                    )
-                else:
-                    finalization_events.append(
-                        (
-                            f"Pixhost gallery finalization failed: {gallery_name} ({gallery_hash}).",
-                            "error",
-                        )
-                    )
-            except Exception as e:
-                logger.error(f"Pixhost finalize error: {e}")
-                finalization_events.append(
-                    (
-                        f"Pixhost gallery finalization error for {gallery_name} ({gallery_hash}): {e}",
-                        "error",
-                    )
-                )
-        return finalization_events
+    _finalize_pixhost_galleries = staticmethod(finalize_pixhost_galleries)
 
     def _on_upload_complete(self):
         self.is_uploading = False
@@ -877,7 +740,6 @@ class RuntimeMixin:
 
     def generate_group_output(self, group):
         res_map = self._upload_result_map(group)
-        group_results = []
         svc = config.normalize_service_id(self.settings.get("service", ""))
         group_files = self._ordered_group_files_for_output(group)
 
@@ -886,14 +748,7 @@ class RuntimeMixin:
             self.add_activity(f"Skipped output for {group.title}: no files in group.", "warning")
             return
 
-        for fp in group_files:
-            if fp in res_map:
-                val = res_map[fp]
-                viewer_url = val[0]
-                thumb_url = val[1]
-                direct_url = direct_image_url(svc, viewer_url, thumb_url)
-                group_results.append((viewer_url, thumb_url, direct_url))
-
+        group_results = linked_images(group_files, res_map, svc)
         if len(group_results) != len(group_files):
             self.log(
                 f"Warning: Output skipped for '{group.title}' because "
@@ -938,7 +793,7 @@ class RuntimeMixin:
             history_directory=self.central_history_path,
             stem=f"{safe_title}_{datetime.now():%Y%m%d_%H%M}",
             text=text,
-            links="\n".join(r[0] for r in group_results) if need_links_txt else "",
+            links=rendered.links if need_links_txt else "",
         )
         self._write_output_files(save)
         if not save.path:
@@ -1014,32 +869,16 @@ class RuntimeMixin:
 
     def _write_output_files(self, save: _OutputSave) -> None:
         """Write only missing files. A retry never re-renders, uploads or posts."""
-        tail = "_FAILED.txt" if save.report else ".txt"
-        part = "batch report" if save.report else "output"
         try:
-            if not save.path:
-                save.path = write_new_text_file(save.directory, save.stem, tail, save.text)
-                name = os.path.basename(save.path)
-                save.stem = name[: -len(tail)]
-                self._record_saved_output(save)
-
-            if save.history_directory:
-                part = "history"
-                write_new_text_file(save.history_directory, save.stem, tail, save.text)
-                save.history_directory = ""
-            if save.links:
-                part = "links"
-                links_name = write_new_text_file(
-                    save.directory, save.stem, "_links.txt", save.links
-                )
-                save.links = ""
+            links_name = save.write_remaining(write_new_text_file, self._record_saved_output)
+            if links_name:
                 self.add_activity(f"Saved links file: {os.path.basename(links_name)}.", "success")
         except (OSError, UnicodeError) as exc:
             if save not in self._pending_output_saves:
                 self._pending_output_saves.append(save)
             if save.run_files is self.current_output_files and save.group in self.groups:
                 save.group.lbl_counts.configure(text="(Save failed)", text_color="#FFB340")
-            message = f"Error writing {part} for {save.group.title}: {exc}"
+            message = f"Error writing {save.part} for {save.group.title}: {exc}"
             self.log(message)
             self.add_activity(message, "error")
             return
@@ -1121,37 +960,7 @@ class RuntimeMixin:
             ts = now.strftime("%Y%m%d_%H%M")
             out_dir = getattr(self, "output_dir", "Output")
 
-            lines = [
-                f"Batch: {batch_name}",
-                "Status: FAILED",
-                f"Service: {svc or 'Unknown'}",
-                f"Generated: {now.strftime('%Y-%m-%d %H:%M:%S')}",
-            ]
-            if failed_count is not None:
-                lines.append(f"Failed uploads: {failed_count}")
-            lines.extend(["", "Files:"])
-
-            for fp in group_files:
-                item = batch[fp]
-                state, error = item.state, item.error
-                name = os.path.basename(fp)
-                if state == "success":
-                    lines.append(f"- {name}: Uploaded")
-                    viewer_url, thumb_url = item.result or ("", "")
-                    if viewer_url:
-                        lines.append(f"  URL: {viewer_url}")
-                    if thumb_url:
-                        lines.append(f"  Thumb: {thumb_url}")
-                elif state == "failed":
-                    lines.append(f"- {name}: FAILED")
-                    lines.append(f"  Reason: {error or 'Upload failed without more detail.'}")
-                elif state == "cancelled":
-                    lines.append(f"- {name}: CANCELLED")
-                else:
-                    lines.append(f"- {name}: {state.title() or 'Pending'}")
-                lines.append(f"  Path: {fp}")
-
-            text = "\n".join(lines) + "\n"
+            text = failure_report(batch_name, svc, now, failed_count, group_files, batch)
             self._write_output_files(
                 _OutputSave(
                     group=group,

@@ -1,7 +1,10 @@
 # PySide6 UI Migration Proposal
 
-**Status — proposal for evaluation.** The prototype will inform whether to
-schedule a migration. The later phases describe a possible sequence.
+**Status — staged migration in progress.** The [opt-in Qt upload window](../guides/QT_PREVIEW.md)
+uses the shared upload queue, input checks, host configuration, templates,
+gallery resolution and output recovery. These are the first slices of
+phases 1 and 2. Tk remains the default and hosts the other windows. Full
+parity, beta, and retirement of Tk are future decisions.
 
 See the [queue prototype results and decision](../benchmarks/UI_COMPARISON.md)
 for the local comparison with the revised Tk queue on `WorkingBranch`.

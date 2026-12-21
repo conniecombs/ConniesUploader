@@ -516,6 +516,7 @@ def test_dispatch_event_stops_waiting_for_a_listener_that_was_removed():
 
 
 def _listening_bridge(lines):
+    from io import StringIO
     from types import SimpleNamespace
 
     from modules import sidecar
@@ -528,11 +529,7 @@ def _listening_bridge(lines):
     bridge._exited_generations = set()
     bridge.crashes = []
     bridge._handle_crash = lambda *args: bridge.crashes.append(True)
-    remaining = list(lines)
-    proc = SimpleNamespace(
-        stdout=SimpleNamespace(readline=lambda: remaining.pop(0) if remaining else ""),
-        poll=lambda: 1,
-    )
+    proc = SimpleNamespace(stdout=StringIO("".join(lines)), poll=lambda: 1)
     events = queue.Queue()
     bridge.add_listener(events)
     return bridge, proc, events
@@ -551,6 +548,7 @@ def test_listener_reports_a_dead_process_to_listeners_before_restarting():
 
     bridge._listen(proc, 3)
 
+    assert proc.stdout.closed
     received = _drain(events)
     assert received[0]["type"] == "status"
     assert received[1]["type"] == "sidecar_crashed"
@@ -566,6 +564,7 @@ def test_listener_does_not_report_a_requested_shutdown():
 
     bridge._listen(proc, 1)
 
+    assert proc.stdout.closed
     assert _drain(events) == []
     assert bridge.crashes == []
 
@@ -743,6 +742,10 @@ class _ExitedProcessWithOpenOutput:
     def __init__(self):
         self.release_output = threading.Event()
         self.stdout = self
+        self.closed = False
+
+    def close(self):
+        self.closed = True
 
     def readline(self):
         self.release_output.wait(10)
@@ -765,6 +768,7 @@ def test_an_exited_process_is_reported_even_when_its_output_never_closes():
     try:
         bridge._watch_process(proc, 7, reader)
 
+        assert not proc.closed
         received = _drain(events)
         assert [event["type"] for event in received] == ["sidecar_crashed"]
         assert received[0]["generation"] == 7
@@ -773,6 +777,7 @@ def test_an_exited_process_is_reported_even_when_its_output_never_closes():
         proc.release_output.set()
         reader.join(5)
     # The reader's late end-of-file does not report the same process again.
+    assert proc.closed
     assert _drain(events) == []
     assert bridge.crashes == [True]
 

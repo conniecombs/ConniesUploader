@@ -1,0 +1,300 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 conniecombs
+
+"""Qt session coordinator. The service plugins and Go process own all host I/O."""
+
+import os
+from datetime import datetime
+from threading import Event
+
+from PySide6.QtCore import QObject, QThreadPool, Qt, Signal
+
+from modules import config, file_handler, queue_inputs
+from modules.group_output import ordered_group_files, render_output, write_new_text_file
+from modules.output_files import OutputSave, failure_report
+from modules.sidecar import SidecarBridge
+from modules.upload_galleries import finalize_pixhost_galleries, gallery_id_from_url
+from modules.upload_manager import UploadManager
+from modules.upload_results import collect_secrets, redact_secrets
+
+from .bridge import UploadInbox
+
+
+class UploadSession(QObject):
+    changed = Signal()
+    activity = Signal(str)
+    completed = Signal()
+    _finalized = Signal(int, list)
+
+    def __init__(self, view, templates, history_dir):
+        super().__init__(view)
+        self.view = view
+        self.templates = templates
+        self.history_dir = str(history_dir)
+        self.inbox = UploadInbox(self)
+        self.inbox.events.connect(self._apply)
+        self._finalized.connect(self._finish, Qt.QueuedConnection)
+        self.cancel = Event()
+        self.manager = None
+        self.phase = ""
+        self.files = []
+        self.texts = []
+        self.unsaved = []
+        self.galleries = {}
+        self.running = {}
+        self.settings = {}
+        self.finalizers = QThreadPool(self)
+        self.finalizers.setMaxThreadCount(1)
+
+    @property
+    def busy(self):
+        return bool(self.phase)
+
+    def start(self, settings, plugin, credentials, directory, *, retry=False):
+        if self.busy:
+            return
+        jobs = {}
+        for group in self.view.groups:
+            batch = group.batch
+            paths = [p for p in group.files if batch[p].unsuccessful] if retry else batch.pending()
+            if paths:
+                if (
+                    retry
+                    and getattr(group, "upload_service", settings["service"]) != settings["service"]
+                ):
+                    self.activity.emit(f"Select {group.upload_service} to retry {group.title}.")
+                    continue
+                jobs[group] = paths
+
+        if not jobs:
+            raise ValueError("No matching files to upload.")
+        errors, _ = queue_inputs.check_upload_files(plugin, jobs)
+        if errors:
+            raise ValueError("\n".join(errors[:5]))
+        for folder in (directory, self.history_dir):
+            queue_inputs.assert_folder_writable(folder)
+
+        SidecarBridge.set_worker_count(settings.get("global_worker_count", 8))
+        results = self.inbox.next_generation()
+        if self.manager is None:
+            self.manager = UploadManager(self.inbox, results, self.cancel)
+        engine = self.manager.bridge
+        if not engine.is_process_alive() and not engine._start_process():
+            raise ValueError("The Go upload engine is unavailable. Build the uploader first.")
+
+        paths = [p for files in jobs.values() for p in files]
+        self.cancel.clear()
+        self.phase = "Uploading"
+        self.view.set_busy(True)
+        try:
+            if self.view.queue_paths(paths) != paths:
+                raise ValueError("The queue changed before the upload could start.")
+            self.manager.start_batch(
+                jobs,
+                settings,
+                credentials,
+                result_queue=results,
+                ui_generation=self.inbox.generation,
+            )
+        except Exception as exc:
+            self.inbox.next_generation()
+            self.cancel.set()
+            try:
+                self.manager.cancel_batch()
+            finally:
+                self.view.rollback(paths)
+                self.view.set_busy(False)
+                self.phase = ""
+                self.changed.emit()
+            raise ValueError(redact_secrets(str(exc), collect_secrets(credentials))) from None
+
+        self.settings = settings.copy()
+        self.directory = str(directory)
+        self.files = []
+        self.texts = []
+        self.galleries = {}
+        self.running = {id(group): group for group in jobs}
+        self.owners = {p: group for group, files in jobs.items() for p in files}
+        for group in jobs:
+            group.upload_service = settings["service"]
+            group.upload_settings = self.settings
+            group.output_directory = self.directory
+        if settings["service"] == config.PIXHOST_SERVICE_ID:
+            self._register(settings)
+        self.activity.emit(f"Uploading {len(paths)} image(s) to {plugin.name}.")
+        self.changed.emit()
+
+    def _register(self, gallery):
+        pair = gallery.get("gallery_hash"), gallery.get("gallery_upload_hash")
+        if all(pair):
+            self.galleries[pair] = {
+                key: gallery.get(key, "")
+                for key in ("gallery_hash", "gallery_upload_hash", "gallery_name")
+            }
+
+    def _apply(self, events):
+        if self.phase not in {"Uploading", "Stopping"}:
+            return
+        rows = []
+        for kind, path, value in events:
+            if kind == "group_prepared":
+                if group := self.running.get(path):
+                    value.apply_to(group)
+            elif kind == "register_pix_gal":
+                self._register(value)
+            elif kind == "activity":
+                self.activity.emit(str(value[0]))
+            elif path in self.owners:
+                group = self.owners[path]
+                if kind == "gallery_url":
+                    service = self.settings["service"]
+                    if service in {"turboimagehost", "imagebam.com"} and value:
+                        group.gallery_url = value
+                        group.gallery_service = service
+                        group.gallery_id = getattr(group, "gallery_id", "") or gallery_id_from_url(
+                            service, value
+                        )
+                        group.gallery_name = getattr(group, "gallery_name", "") or group.title
+                else:
+                    rows.append((kind, path, value))
+
+        self.view.apply_events(rows)
+        for key, group in list(self.running.items()):
+            if group.batch.progress.ready:
+                del self.running[key]
+                self._output(group)
+        if not self.running:
+            self._complete()
+        else:
+            self.changed.emit()
+
+    def recheck(self, incomplete):
+        """Removing the last failed row can unlock the other files' saved links."""
+        for group in incomplete:
+            if group not in self.view.groups:
+                continue
+            progress = group.batch.progress
+            if progress.ready and not progress.unsuccessful:
+                self._output(group)
+        self.changed.emit()
+
+    def _output(self, group):
+        progress = group.batch.progress
+        now = datetime.now()
+        links = ""
+        if progress.unsuccessful:
+            text = failure_report(
+                group.title,
+                group.upload_service,
+                now,
+                progress.unsuccessful,
+                ordered_group_files(group),
+                group.batch,
+            )
+        else:
+            try:
+                rendered = render_output(group, group.upload_settings, self.templates)
+                text = rendered.content
+                if not text.strip():
+                    raise ValueError("Template produced empty output")
+                if group.upload_settings.get("save_links"):
+                    links = rendered.links
+            except Exception:
+                # Keep usable links available even if a custom template is invalid.
+                text = "\n".join(group.batch[p].result[0] for p in ordered_group_files(group))
+                self.activity.emit(f"{group.title} could not use the template. Using raw links.")
+            self.texts.append(text)
+
+        title = file_handler.sanitize_filename(group.title) or "Batch"
+        save = OutputSave(
+            group,
+            self.files,
+            group.output_directory,
+            self.history_dir,
+            f"{title}_{now:%Y%m%d_%H%M}",
+            text,
+            links,
+            bool(progress.unsuccessful),
+        )
+        self.unsaved.append(save)
+        self._write(save)
+
+    def _write(self, save):
+        def saved(record):
+            record.run_files.append(record.path)
+            kind = "failure report" if record.report else "output"
+            self.activity.emit(f"Saved {kind} · {os.path.basename(record.path)}")
+
+        try:
+            save.write_remaining(write_new_text_file, saved)
+        except (OSError, UnicodeError) as exc:
+            self.activity.emit(f"Could not save {save.part} for {save.group.title}. {exc}")
+        else:
+            self.unsaved.remove(save)
+
+    def retry_save(self, directory):
+        for save in list(self.unsaved):
+            if not save.path:
+                save.directory = str(directory)
+            self._write(save)
+        self.changed.emit()
+
+    def _complete(self):
+        generation = self.inbox.generation
+        galleries = list(self.galleries.values())
+        self.galleries.clear()
+        if not galleries:
+            self._finish(generation, [])
+            return
+        self.phase = "Finalizing galleries"
+        self.changed.emit()
+
+        def finalize():
+            self._finalized.emit(generation, finalize_pixhost_galleries(galleries))
+
+        self.finalizers.start(finalize)
+
+    def _finish(self, generation, messages):
+        if generation != self.inbox.generation:
+            return
+        for message, _ in messages:
+            self.activity.emit(message)
+        self.owners.clear()
+        self.phase = ""
+        self.view.set_busy(False)
+        self.changed.emit()
+        self.completed.emit()
+
+    def stop(self):
+        if self.phase == "Uploading":
+            self.phase = "Stopping"
+            self.cancel.set()
+            self.manager.cancel_batch()
+            self.changed.emit()
+
+    def _retire(self, *, close=False):
+        self.stop()
+        for gallery in self.inbox.retire(close=close):
+            self._register(gallery)
+        if self.galleries:
+            galleries = list(self.galleries.values())
+            self.galleries.clear()
+            self.finalizers.start(lambda: finalize_pixhost_galleries(galleries))
+
+    def clear(self):
+        self._retire()
+        self.running.clear()
+        self.owners = {}
+        self.phase = ""
+        self.files = []
+        self.texts = []
+        self.view.set_busy(False)
+        self.view.clear_queue()
+        self.changed.emit()
+
+    def close(self):
+        self._retire(close=True)
+        self.finalizers.waitForDone()
+        if self.manager:
+            self.manager.shutdown()
+            self.manager.bridge.shutdown()

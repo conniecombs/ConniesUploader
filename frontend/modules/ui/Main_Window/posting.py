@@ -5,6 +5,8 @@
 
 from dataclasses import dataclass
 
+from modules.group_output import render_output
+
 from .common import (  # noqa: F401
     Any,
     AutoPoster,
@@ -58,6 +60,7 @@ from .common import (  # noqa: F401
 class _RenderedGroup:
     template_name: str
     content: str
+    links: str
     batch_name: str
     target_name: str
     thread_id: str
@@ -131,32 +134,26 @@ class PostingMixin:
         target_name = str(getattr(group, "selected_thread", "") or "").strip() or "Do Not Post"
         record = self.saved_threads_data.get(target_name)
         thread_id = self._thread_id_from_vipergirls_record(record)
-        template_name = ""
-        content = ""
+        rendered = None
         if group_results:
             service_id = config.normalize_service_id(settings.get("service", ""))
-            gallery = self._gallery_for_group(group, service_id, settings) or {}
-            context = {
-                "gallery_link": str(gallery.get("url") or ""),
-                "gallery_name": str(gallery.get("name") or batch_name),
-                "gallery_id": str(gallery.get("id") or ""),
-                "cover_url": group_results[0][1],
-                "cover_count": len(self._cover_files_for_group(group)),
-                "thumb_size": self._thumbnail_size_for_service(service_id, settings),
-                "batch_name": batch_name,
-                "folder_size": file_handler.format_file_collection_size(group.files),
-                "image_count": len(group_results),
-                "service": service_id,
-                "thread_name": target_name if target_name != "Do Not Post" else "",
-                "thread_id": thread_id,
-                "upload_date": datetime.now().strftime("%Y-%m-%d"),
-            }
-            template_name = self._output_template_for_group(group)
-            content = self.template_mgr.apply(template_name, context, group_results)
+            rendered = render_output(
+                group,
+                settings,
+                self.template_mgr,
+                gallery=self._gallery_for_group(group, service_id, settings) or {},
+                images=group_results,
+                template_name=self._output_template_for_group(group),
+                batch_name=batch_name,
+                thread_name=target_name if target_name != "Do Not Post" else "",
+                thread_id=thread_id,
+                upload_date=datetime.now().strftime("%Y-%m-%d"),
+            )
 
         return _RenderedGroup(
-            template_name=template_name,
-            content=content,
+            template_name=rendered.template_name if rendered else "",
+            content=rendered.content if rendered else "",
+            links=rendered.links if rendered else "",
             batch_name=batch_name,
             target_name=target_name,
             thread_id=thread_id,
