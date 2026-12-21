@@ -85,15 +85,29 @@ def gallery_config(group: Any, settings: dict[str, Any]) -> dict[str, Any]:
     service = config.normalize_service_id(cfg.get("service", ""))
     owner = config.normalize_service_id(str(getattr(group, "gallery_service", "") or ""))
     same_host = not owner or owner == service
+    gallery_id = getattr(group, "gallery_id", "")
     if same_host and service == config.PIXHOST_SERVICE_ID:
+        # A batch can override a default gallery with a public-only import.
+        # Never submit the default's private upload hash for a different ID.
+        default = cfg.get("gallery_hash") or cfg.get("pix_gallery_hash")
+        if gallery_id and gallery_id != default:
+            cfg.pop("gallery_upload_hash", None)
+            cfg.pop("selected_gallery_upload_hash", None)
+            cfg.pop("selected_gallery_by_service", None)
+            cfg.pop("selected_gallery_id", None)
+            cfg.pop("selected_gallery_url", None)
+            cfg.pop("selected_gallery_name", None)
         pix_data = getattr(group, "pix_data", None)
         upload_hash = getattr(group, "gallery_upload_hash", "")
-        if not upload_hash and isinstance(pix_data, dict):
+        if (
+            not upload_hash
+            and isinstance(pix_data, dict)
+            and pix_data.get("gallery_hash", gallery_id) == gallery_id
+        ):
             upload_hash = pix_data.get("gallery_upload_hash")
         if upload_hash:
             cfg["gallery_upload_hash"] = upload_hash
 
-    gallery_id = getattr(group, "gallery_id", "")
     if same_host and gallery_id:
         cfg["gallery_id"] = cfg["gallery_hash"] = cfg["pix_gallery_hash"] = gallery_id
         for field, setting in (

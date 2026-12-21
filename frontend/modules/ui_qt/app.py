@@ -6,8 +6,10 @@
 import signal
 import sys
 
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QThreadPool, QTimer
 from PySide6.QtWidgets import QApplication
+
+from modules.sidecar import SidecarBridge
 
 from .window import MainWindow
 
@@ -33,3 +35,6 @@ def run(paths):
         for sig, handler in previous.items():
             signal.signal(sig, handler)
         window.shutdown()
+        # Gallery management and login tests can use the bridge before the first upload.
+        QThreadPool.globalInstance().waitForDone()
+        SidecarBridge.shutdown_if_started()

@@ -341,8 +341,10 @@ python main.py --ui qt
 
 **Start upload sends real files to the selected host.** To practice without
 sending files, use the [offline queue demo](docs/benchmarks/UI_COMPARISON.md).
-Launch with `--ui tk` for gallery management, template editing, forum posting
-and scheduled posts. See [Qt preview scope and testing](docs/guides/QT_PREVIEW.md)
+Qt's **Tools** menu includes template editing, gallery management, ViperGirls
+posting, scheduled posts and diagnostics. **Run scheduled posts** is off
+each time Qt opens. Enable it in only one running instance. Tk continues
+to run the scheduler automatically. See [Qt preview scope and testing](docs/guides/QT_PREVIEW.md)
 for settings, supported workflows and optional packaging.
 
 ## Usage

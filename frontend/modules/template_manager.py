@@ -350,14 +350,18 @@ class TemplateManager:
             return None
         return dict(self.recovery_issue)
 
-    def restore_defaults(self) -> None:
+    def _save_changes(self, updated: Dict[str, str], *, replace: bool = False) -> None:
+        """Keep the active templates intact if an editor operation fails to persist."""
         previous = self.templates
-        self.templates = self.defaults.copy()
+        self.templates = updated
         try:
-            self.save(replace=True)
-        except OSError:
+            self.save(validate=replace, replace=replace)
+        except (OSError, ValueError):
             self.templates = previous
             raise
+
+    def restore_defaults(self) -> None:
+        self._save_changes(self.defaults.copy(), replace=True)
         self.recovery_issue = None
 
     def get_template(self, fmt: str) -> str:
@@ -369,8 +373,7 @@ class TemplateManager:
             raise TemplateValidationError(["Template name is required."])
         if validate:
             self.validate_template(content, raise_on_error=True, template_name=clean_name)
-        self.templates[clean_name] = content
-        self.save(validate=False)
+        self._save_changes({**self.templates, clean_name: content})
 
     def add_template(self, name: str, content: str) -> None:
         self.set_template(name, content)
@@ -389,8 +392,9 @@ class TemplateManager:
                 ]
             )
         if name in self.templates:
-            del self.templates[name]
-            self.save(validate=False)
+            updated = dict(self.templates)
+            del updated[name]
+            self._save_changes(updated)
 
     def duplicate_template(self, source_name: str, new_name: str) -> None:
         if source_name not in self.templates:
@@ -416,8 +420,7 @@ class TemplateManager:
         if clean_name != old_name:
             updated.pop(old_name, None)
         updated[clean_name] = template_content
-        self.templates = updated
-        self.save(validate=False)
+        self._save_changes(updated)
 
     def get_all_templates(self) -> Dict[str, str]:
         return dict(self.templates)
@@ -598,8 +601,7 @@ class TemplateManager:
             updated[name] = content
             imported += 1
 
-        self.templates = updated
-        self.save(validate=False)
+        self._save_changes(updated)
         return imported, skipped, errors
 
     def validate_all_templates(self, raise_on_error: bool = False) -> Dict[str, List[str]]:
@@ -1079,9 +1081,15 @@ class TemplateManager:
         return self.TEMPLATE_TAG_PATTERN.sub("", template_content)
 
     def apply(
-        self, format_mode: str, data: Dict[str, Any], images: List[Tuple[str, str, str]]
+        self,
+        format_mode: str,
+        data: Dict[str, Any],
+        images: List[Tuple[str, str, str]],
+        *,
+        template_content: Optional[str] = None,
     ) -> str:
-        template = self.get_template(format_mode)
+        """Render the saved template or an unsaved editor draft without changing the store."""
+        template = self.get_template(format_mode) if template_content is None else template_content
         output_format = self.resolve_output_format(format_mode, template)
         nodes = self._parse_template_nodes(template)
         data = {key: self._guard_hashes(value) for key, value in data.items()}

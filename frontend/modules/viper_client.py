@@ -579,7 +579,7 @@ class ViperGirlsAPI:
                 }
             )
             return True
-        except ViperPostError as exc:
+        except (OSError, ViperPostError) as exc:
             logger.error(f"ViperAPI: Schedule failed: {exc}")
             return False
 

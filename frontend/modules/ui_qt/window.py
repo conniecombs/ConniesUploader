@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 conniecombs
 
-"""Opt-in desktop upload window. Posting and scheduling stay in the Tk interface."""
+"""Opt-in desktop upload window, queue and publishing tools."""
 
 from pathlib import Path
 
@@ -41,6 +41,7 @@ from .credentials import CredentialsDialog
 from .imports import Importer
 from .queue_view import QueueView
 from .settings import HostSettings
+from .tools import WindowTools, run_dialog
 from .uploads import UploadSession
 
 
@@ -69,6 +70,7 @@ class MainWindow(QMainWindow):
             self.view, self.templates, history_dir or Path(config.USER_DATA_DIR, "history")
         )
         self._build(output_dir or self.settings.get("qt_output_directory") or Path.cwd() / "Output")
+        self.tools = WindowTools(self)
         self._setup_tray()
         self.host.changed.connect(self._host_changed)
         self.view.queue_changed.connect(self.refresh)
@@ -82,16 +84,8 @@ class MainWindow(QMainWindow):
         self._cover_count = self.host.cover_count
         self.refresh()
         self.note(
-            "Ready. Uploads use the selected host. Forum posting and scheduling are available in Tk."
+            "Ready. Choose Batch options to set a template or forum target. Scheduled posting is off."
         )
-        for store in (self.store, self.templates):
-            issue = store.get_recovery_issue()
-            if issue:
-                self.note(
-                    issue.get(
-                        "message", "Check your saved preferences and templates before saving."
-                    )
-                )
         self.view.setFocus()
 
     @staticmethod
@@ -134,7 +128,10 @@ class MainWindow(QMainWindow):
         host_box = QGroupBox("Destination")
         host_layout = QVBoxLayout(host_box)
         host_layout.addWidget(self.host)
-        self._button(host_layout, "Host credentials…", self._credentials)
+        host_actions = QHBoxLayout()
+        host_layout.addLayout(host_actions)
+        self._button(host_actions, "Host credentials…", self._credentials)
+        self._button(host_actions, "Galleries…", lambda: self.tools.galleries())
         left.addWidget(host_box)
 
         box = QGroupBox("Queue and output")
@@ -151,7 +148,10 @@ class MainWindow(QMainWindow):
         self.template.setCurrentText(self.settings.get("output_format") or "BBCode")
         self.template.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
         self.template.setMinimumContentsLength(12)
-        form.addRow("Template", self.template)
+        template_row = QHBoxLayout()
+        template_row.addWidget(self.template, 1)
+        self._button(template_row, "Edit…", lambda: self.tools.templates())
+        form.addRow("Template", template_row)
         self.previews = QCheckBox("Show thumbnails on import")
         self.separate = QCheckBox("Separate batch for each loose file")
         self.auto_copy = QCheckBox("Copy output on completion")
@@ -177,6 +177,9 @@ class MainWindow(QMainWindow):
         self.hint = QLabel("Drop images or folders here")
         edit.addWidget(self.hint)
         edit.addStretch()
+        self.batch_options = self._button(
+            edit, "Batch options…", lambda: self.tools.batch_options(), "Ctrl+B"
+        )
         self.cover = self._button(edit, "Mark cover", lambda: self.view.set_covers(True))
         self.uncover = self._button(edit, "Unmark", lambda: self.view.set_covers(False))
         self.remove = self._button(edit, "Remove", self._remove)
@@ -203,6 +206,9 @@ class MainWindow(QMainWindow):
         self.progress.setAccessibleName("Overall progress")
         actions.addWidget(self.progress, 1)
         self.copy_button = self._button(actions, "Copy output", self._copy)
+        self.schedule_button = self._button(
+            actions, "Schedule output…", lambda: self.tools.schedule()
+        )
         self.save_button = self._button(actions, "Save output again", self._retry_save)
         self.retry = self._button(actions, "Retry failed", lambda: self.start(retry=True), "Ctrl+R")
         self.stop_button = self._button(actions, "Stop", self.stop, "Esc")
@@ -247,6 +253,8 @@ class MainWindow(QMainWindow):
         self.cover.setEnabled(editable and any_files)
         self.uncover.setEnabled(editable and any_files)
         self.remove.setEnabled(editable and bool(selected))
+        self.batch_options.setEnabled(editable and bool(selected))
+        self.tools.batch_action.setEnabled(self.batch_options.isEnabled())
         self.hint.setText(
             f"{len(selected)} selected" if selected else "Drop images or folders here"
         )
@@ -272,12 +280,14 @@ class MainWindow(QMainWindow):
         self.clear_button.setEnabled(bool(counts) or self.imports.busy)
         self.upload.setEnabled(not busy and any(b.pending_count for b in self.view.batches))
         self.retry.setEnabled(not busy and bool(failed))
-        self.stop_button.setEnabled(self.imports.busy or self.uploads.phase == "Uploading")
+        self.stop_button.setEnabled(self.imports.busy or self.uploads.can_stop)
         self.copy_button.setEnabled(not busy and bool(self.uploads.texts))
+        self.schedule_button.setEnabled(self.copy_button.isEnabled())
         self.save_button.setVisible(bool(self.uploads.unsaved))
         self.save_button.setEnabled(not busy)
         self.open_button.setEnabled(bool(self.uploads.files))
         self._selection()
+        self.tools.refresh(busy)
 
     def _files(self):
         patterns = " ".join("*" + ext for ext in config.VALID_EXTENSIONS)
@@ -327,7 +337,7 @@ class MainWindow(QMainWindow):
 
     def _credentials(self):
         if self._load_credentials():
-            CredentialsDialog(self.credentials, self).exec()
+            run_dialog(CredentialsDialog(self.credentials, self))
 
     def _configuration(self, save=False):
         cfg = self.host.preferences() if save else self.host.configuration()
@@ -367,7 +377,9 @@ class MainWindow(QMainWindow):
                 return
             cfg = self._configuration()
             creds = self.host.upload_credentials(self.credentials or {})
-            self.uploads.start(cfg, plugin, creds, self.output_dir.text(), retry=retry)
+            self.uploads.start(
+                cfg, plugin, creds, self.output_dir.text(), retry=retry, confirm=self.tools.confirm
+            )
         except Exception as exc:
             message = redact_secrets(str(exc), collect_secrets(self.credentials or {}))
             self.note(f"Could not start upload. {message}")
@@ -414,7 +426,7 @@ class MainWindow(QMainWindow):
             return
         if not self._closed:
             if self.uploads.busy or self.uploads.unsaved:
-                message = "Closing stops uploads and discards any unsaved output. Quit?"
+                message = "Closing stops uploads and queued posts and discards unsaved output. An active reply may still finish. Quit?"
                 if (
                     QMessageBox.question(
                         self,
@@ -434,5 +446,6 @@ class MainWindow(QMainWindow):
         if not self._closed:
             self._closed = True
             self.tray.hide()
+            self.tools.stop_scheduler()
             self.imports.close()
             self.uploads.close()

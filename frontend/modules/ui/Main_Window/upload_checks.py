@@ -539,13 +539,7 @@ class UploadChecksMixin:
         return "Batch"
 
     def _thread_id_from_vipergirls_record(self, record: Any) -> str:
-        if isinstance(record, dict):
-            thread_id = viper_storage.extract_thread_id(str(record.get("thread_id") or ""))
-            if thread_id:
-                return thread_id
-            return viper_storage.extract_thread_id(str(record.get("url") or "")) or ""
-
-        return viper_storage.extract_thread_id(str(record or "")) or ""
+        return viper_storage.thread_id_from_record(record)
 
     def _preflight_check_vipergirls_posting(
         self,

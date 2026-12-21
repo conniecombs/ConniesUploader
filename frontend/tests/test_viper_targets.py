@@ -76,6 +76,33 @@ def point_viper_storage(monkeypatch, tmp_path):
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("file_name", ["SCHEDULED_POSTS_FILE", "POSTING_HISTORY_FILE"])
+@pytest.mark.parametrize("unreadable", [True, False])
+def test_appending_cannot_replace_unreadable_posts(tmp_path, monkeypatch, file_name, unreadable):
+    point_viper_storage(monkeypatch, tmp_path)
+    path = Path(getattr(viper_storage, file_name))
+    original = '[{"id":"previous"}]' if unreadable else '[{"id":"previous"},'
+    path.write_text(original, encoding="utf-8")
+    if unreadable:
+        monkeypatch.setattr(
+            viper_storage, "open", Mock(side_effect=PermissionError()), raising=False
+        )
+    with pytest.raises(OSError, match="No changes"):
+        if file_name == "SCHEDULED_POSTS_FILE":
+            viper_storage.add_scheduled_post(
+                {
+                    "id": "new",
+                    "thread_id": "12345",
+                    "message": "text",
+                    "scheduled_time": "2030-01-01T00:00:00Z",
+                }
+            )
+        else:
+            viper_storage.append_posting_history({"status": "success"})
+    assert path.read_text(encoding="utf-8") == original
+
+
+@pytest.mark.unit
 def test_extract_thread_id_accepts_supported_forms():
     assert viper_storage.extract_thread_id("12345") == "12345"
     assert viper_storage.extract_thread_id("threads/12345") == "12345"

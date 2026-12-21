@@ -198,6 +198,28 @@ class HostSettings(QWidget):
     def _automatic(self):
         return self.service.currentData() != "imgur.com" and self.auto_gallery.isChecked()
 
+    def select_gallery(self, record):
+        """Apply the manager's pick through the same visible fields as manual edits."""
+        service = config.normalize_service_id(record.service)
+        selections = self._saved.get("selected_gallery_by_service")
+        if not isinstance(selections, dict):
+            selections = self._saved["selected_gallery_by_service"] = {}
+        if service == config.PIXHOST_SERVICE_ID:
+            selections.pop(config.PIXHOST_LEGACY_SERVICE_ID, None)
+        selections[service] = {
+            "service": service,
+            "id": record.id,
+            "name": record.name,
+            "url": record.url,
+            "upload_hash": record.upload_hash,
+        }
+        if service == "vipr.im":
+            self._saved.update(vipr_gal_id=record.id, vipr_gallery_name=record.name)
+        self.service.setCurrentIndex(self.service.findData(service))
+        self.auto_gallery.setChecked(False)
+        key = next(iter(_GALLERY_KEYS.intersection(self.fields)))
+        self.fields[key].setText(record.id)
+
     def _host_values(self):
         service = self.service.currentData()
         cfg = deepcopy(self._saved)

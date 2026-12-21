@@ -14,11 +14,11 @@ from pathlib import Path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from modules import template_manager  # noqa: E402
-from modules.template_manager import (
+from modules.template_manager import (  # noqa: E402
     TemplateEditor,
     TemplateManager,
     TemplateValidationError,
-)  # noqa: E402
+)
 
 
 @pytest.mark.unit
@@ -1548,6 +1548,52 @@ def _read_json(path):
 
 @pytest.mark.unit
 class TestTemplateFileRobustness:
+    @pytest.mark.parametrize(
+        "action",
+        [
+            "set_template",
+            "delete_template",
+            "rename_template",
+            "import_templates_file",
+            "restore_defaults",
+        ],
+    )
+    def test_failed_write_does_not_leak_into_later_saves(self, tmp_path, monkeypatch, action):
+        path = tmp_path / "templates.json"
+        manager = TemplateManager(str(path))
+        manager.set_template("Mine", "before #all_images#")
+        original = manager.get_all_templates()
+        source = tmp_path / "import.json"
+        source.write_text('{"Imported": "#all_images#"}', encoding="utf-8")
+        arguments = {
+            "set_template": ("Mine", "after #all_images#"),
+            "delete_template": ("Mine",),
+            "rename_template": ("Mine", "Renamed"),
+            "import_templates_file": (str(source),),
+            "restore_defaults": (),
+        }
+
+        def denied(*args):
+            raise PermissionError("disk unavailable")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(template_manager, "_atomic_write_json", denied)
+            with pytest.raises(PermissionError):
+                getattr(manager, action)(*arguments[action])
+
+        assert manager.get_all_templates() == original
+        manager.set_template("Other", "#all_images#")
+        assert _read_json(path) == {**original, "Other": "#all_images#"}
+
+    def test_preview_uses_draft_format_without_changing_saved_template(self, tmp_path):
+        manager = TemplateManager(str(tmp_path / "templates.json"))
+        manager.set_template("Mine", "#all_images#")
+        raw = manager.apply(
+            "Mine", {}, [("image", "thumb", "full")], template_content="<p>#all_images#</p>"
+        )
+        assert raw == '<p><a href="image"><img src="thumb"></a></p>'
+        assert manager.get_template("Mine") == "#all_images#"
+
     @pytest.mark.parametrize("original", [b'{"Mine":', b'{"Mine":42,"Good":"#all_images#"}'])
     def test_backup_failure_protects_the_original_on_startup_and_save(
         self, tmp_path, monkeypatch, original

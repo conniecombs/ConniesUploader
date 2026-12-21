@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 conniecombs
 
-"""Edit only changed image-host credentials via the existing OS keyring."""
+"""Edit only changed image-host or forum credentials in the existing OS keyring."""
 
 from PySide6.QtWidgets import (
     QDialog,
@@ -19,9 +19,9 @@ from modules.credentials_manager import CredentialsManager
 
 
 class CredentialsDialog(QDialog):
-    def __init__(self, credentials, parent=None):
+    def __init__(self, credentials, parent=None, *, forum=False):
         super().__init__(parent)
-        self.setWindowTitle("Host credentials")
+        self.setWindowTitle("ViperGirls credentials" if forum else "Host credentials")
         self.setMinimumWidth(440)
         self.credentials = credentials
         self.fields = {}
@@ -30,7 +30,7 @@ class CredentialsDialog(QDialog):
         tabs = QTabWidget()
         layout.addWidget(tabs)
         for name, service in CredentialsManager.SERVICE_CONFIGS.items():
-            if name == "ViperGirls":
+            if (name == "ViperGirls") != forum:
                 continue
             panel = QWidget()
             form = QFormLayout(panel)

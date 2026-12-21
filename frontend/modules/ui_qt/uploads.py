@@ -15,6 +15,7 @@ from modules.output_files import OutputSave, failure_report
 from modules.sidecar import SidecarBridge
 from modules.upload_galleries import finalize_pixhost_galleries, gallery_id_from_url
 from modules.upload_manager import UploadManager
+from modules.upload_plan import gallery_config
 from modules.upload_results import collect_secrets, redact_secrets
 
 from .bridge import UploadInbox
@@ -25,6 +26,7 @@ class UploadSession(QObject):
     activity = Signal(str)
     completed = Signal()
     _finalized = Signal(int, list)
+    _posted = Signal(int, str)
 
     def __init__(self, view, templates, history_dir):
         super().__init__(view)
@@ -34,6 +36,8 @@ class UploadSession(QObject):
         self.inbox = UploadInbox(self)
         self.inbox.events.connect(self._apply)
         self._finalized.connect(self._finish, Qt.QueuedConnection)
+        self._posted.connect(self._end_run, Qt.QueuedConnection)
+        self.posts = None
         self.cancel = Event()
         self.manager = None
         self.phase = ""
@@ -50,9 +54,17 @@ class UploadSession(QObject):
     def busy(self):
         return bool(self.phase)
 
-    def start(self, settings, plugin, credentials, directory, *, retry=False):
+    @property
+    def can_stop(self):
+        if self.phase == "Finalizing galleries":
+            return bool(self.posts and self.posts.ready and not self.posts.cancel.is_set())
+        return self.phase in {"Uploading", "Posting"}
+
+    def start(self, settings, plugin, credentials, directory, *, retry=False, confirm=None):
         if self.busy:
             return
+        from .galleries import check_gallery_assignments
+
         jobs = {}
         for group in self.view.groups:
             batch = group.batch
@@ -68,11 +80,22 @@ class UploadSession(QObject):
 
         if not jobs:
             raise ValueError("No matching files to upload.")
+        check_gallery_assignments(jobs, settings)
         errors, _ = queue_inputs.check_upload_files(plugin, jobs)
         if errors:
             raise ValueError("\n".join(errors[:5]))
         for folder in (directory, self.history_dir):
             queue_inputs.assert_folder_writable(folder)
+
+        posting = [g for g in jobs if g.selected_thread]
+        posts = None
+        if posting:
+            if confirm is None:
+                raise ValueError("Forum posting requires confirmation.")
+            posts = confirm(posting, settings)
+            if posts is None:
+                self.activity.emit("Upload and posting cancelled.")
+                return
 
         SidecarBridge.set_worker_count(settings.get("global_worker_count", 8))
         results = self.inbox.next_generation()
@@ -109,6 +132,7 @@ class UploadSession(QObject):
             raise ValueError(redact_secrets(str(exc), collect_secrets(credentials))) from None
 
         self.settings = settings.copy()
+        self.posts = posts
         self.directory = str(directory)
         self.files = []
         self.texts = []
@@ -119,8 +143,13 @@ class UploadSession(QObject):
             group.upload_service = settings["service"]
             group.upload_settings = self.settings
             group.output_directory = self.directory
-        if settings["service"] == config.PIXHOST_SERVICE_ID:
-            self._register(settings)
+            group.post_target = posts.targets.get(group, ("", "")) if posts else ("", "")
+            if settings["service"] == config.PIXHOST_SERVICE_ID and not settings.get(
+                "auto_gallery"
+            ):
+                gallery = gallery_config(group, settings)
+                gallery["gallery_name"] = gallery.get("selected_gallery_name") or group.title
+                self._register(gallery)
         self.activity.emit(f"Uploading {len(paths)} image(s) to {plugin.name}.")
         self.changed.emit()
 
@@ -133,7 +162,7 @@ class UploadSession(QObject):
             }
 
     def _apply(self, events):
-        if self.phase not in {"Uploading", "Stopping"}:
+        if not self.running or self.phase not in {"Uploading", "Stopping"}:
             return
         rows = []
         for kind, path, value in events:
@@ -182,6 +211,7 @@ class UploadSession(QObject):
         progress = group.batch.progress
         now = datetime.now()
         links = ""
+        rendered_ok = False
         if progress.unsuccessful:
             text = failure_report(
                 group.title,
@@ -193,12 +223,20 @@ class UploadSession(QObject):
             )
         else:
             try:
-                rendered = render_output(group, group.upload_settings, self.templates)
+                thread, thread_id = getattr(group, "post_target", ("", ""))
+                rendered = render_output(
+                    group,
+                    group.upload_settings,
+                    self.templates,
+                    thread_name=thread,
+                    thread_id=thread_id,
+                )
                 text = rendered.content
                 if not text.strip():
                     raise ValueError("Template produced empty output")
                 if group.upload_settings.get("save_links"):
                     links = rendered.links
+                rendered_ok = True
             except Exception:
                 # Keep usable links available even if a custom template is invalid.
                 text = "\n".join(group.batch[p].result[0] for p in ordered_group_files(group))
@@ -218,6 +256,12 @@ class UploadSession(QObject):
         )
         self.unsaved.append(save)
         self._write(save)
+        # Never post when removing failed rows, retrying a save, or falling back to raw links.
+        if self.posts and group in self.posts.targets:
+            if rendered_ok and save not in self.unsaved and not self.cancel.is_set():
+                self.posts.ready[group] = text
+            else:
+                self.activity.emit(f"Skipped ViperGirls post for {group.title}.")
 
     def _write(self, save):
         def saved(record):
@@ -259,6 +303,35 @@ class UploadSession(QObject):
             return
         for message, _ in messages:
             self.activity.emit(message)
+        posts = self.posts
+        if posts and posts.ready and any(level == "error" for _, level in messages):
+            self.activity.emit(
+                "Gallery finalization failed. No ViperGirls posts were sent. "
+                "Check the galleries before posting the saved output."
+            )
+            posts.cancel.set()
+        if posts and posts.ready and not posts.cancel.is_set():
+            self.phase = "Posting"
+            self.activity.emit(f"Sending {len(posts.ready)} ViperGirls post(s) in batch order.")
+            self.changed.emit()
+
+            def send():
+                try:
+                    note = posts.send()
+                except Exception:
+                    note = "ViperGirls posting interrupted. Check posting history before retrying."
+                self._posted.emit(generation, note)
+
+            self.finalizers.start(send)
+            return
+        self._end_run(generation, "")
+
+    def _end_run(self, generation, message):
+        if generation != self.inbox.generation:
+            return
+        self.posts = None
+        if message:
+            self.activity.emit(message)
         self.owners.clear()
         self.phase = ""
         self.view.set_busy(False)
@@ -266,7 +339,16 @@ class UploadSession(QObject):
         self.completed.emit()
 
     def stop(self):
-        if self.phase == "Uploading":
+        if self.posts:
+            self.posts.cancel.set()
+            if self.phase == "Finalizing galleries":
+                self.activity.emit("Forum posting cancelled. Finishing galleries.")
+                self.changed.emit()
+        if self.phase == "Posting":
+            self.phase = "Stopping posts"
+            self.activity.emit("Stopping queued posts. A reply already being sent may finish.")
+            self.changed.emit()
+        elif self.phase == "Uploading":
             self.phase = "Stopping"
             self.cancel.set()
             self.manager.cancel_batch()
@@ -274,6 +356,7 @@ class UploadSession(QObject):
 
     def _retire(self, *, close=False):
         self.stop()
+        self.posts = None
         for gallery in self.inbox.retire(close=close):
             self._register(gallery)
         if self.galleries:

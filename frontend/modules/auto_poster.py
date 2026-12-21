@@ -61,6 +61,8 @@ class AutoPoster:
         # touching the new session's queue.
         self._generation = 0
         self._worker_generation = -1
+        self.sent_count = 0
+        self.history_errors = 0
 
     # ------------------------------------------------------------------ state
 
@@ -199,6 +201,22 @@ class AutoPoster:
         logger.info(f"Auto-Post Queue: Batch #{batch_index} skipped: {reason}")
 
     # ---------------------------------------------------------------- worker
+
+    def process_ready(self, cancel_event: threading.Event) -> None:
+        """Send a fully queued session on a caller-owned worker thread."""
+        if self.is_running or not self._expected:
+            raise RuntimeError("A pending posting session is required.")
+        self.sent_count = self.history_errors = 0
+        generation = self._generation
+        self._stop_event.clear()
+        if cancel_event.is_set():
+            self._fail_session(generation, CANCELLED_BEFORE_POSTING)
+            return
+        try:
+            self._process_queue(lambda: False, cancel_event, generation)
+        except Exception:
+            self._fail_session(generation, "posting interrupted")
+            raise
 
     def start_processing(
         self, is_uploading_callback: Callable[[], bool], cancel_event: threading.Event
@@ -409,6 +427,7 @@ class AutoPoster:
 
             if posted:
                 logger.info(f"Auto-Post Queue: Batch #{batch_index} SUCCESS.")
+                self.sent_count += 1
                 self._mark_target_used(thread_name)
                 self._record_history_item(item, "success", thread_id, "")
             else:
@@ -435,19 +454,9 @@ class AutoPoster:
         if clean_name not in self.saved_threads_data:
             return None, f"target '{clean_name}' is missing"
 
-        data = self.saved_threads_data[clean_name]
-        if isinstance(data, dict):
-            thread_id = viper_storage.extract_thread_id(str(data.get("thread_id") or ""))
-            if thread_id:
-                return thread_id, None
-
-            thread_id = viper_storage.extract_thread_id(str(data.get("url") or ""))
-            if thread_id:
-                return thread_id, None
-        else:
-            thread_id = viper_storage.extract_thread_id(str(data or ""))
-            if thread_id:
-                return thread_id, None
+        thread_id = viper_storage.thread_id_from_record(self.saved_threads_data[clean_name])
+        if thread_id:
+            return thread_id, None
 
         return None, f"target '{clean_name}' has an invalid thread ID"
 
@@ -484,6 +493,7 @@ class AutoPoster:
                 }
             )
         except OSError as exc:
+            self.history_errors += 1
             logger.error(f"Could not save ViperGirls posting history: {exc}")
 
     def _fail_session(self, generation: int, error: str) -> None:
@@ -528,7 +538,10 @@ class AutoPoster:
 
     def _mark_target_used(self, thread_name: str) -> None:
         try:
-            record = viper_storage.mark_thread_target_used(thread_name)
+            # A target edited on disk mid-session must not redirect subsequent replies.
+            record = viper_storage.mark_thread_target_used(
+                thread_name, expected_id=self._get_thread_id(thread_name)
+            )
         except OSError as exc:
             logger.error(f"Could not update ViperGirls target last-used time: {exc}")
             return

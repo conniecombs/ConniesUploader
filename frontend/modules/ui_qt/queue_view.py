@@ -36,6 +36,8 @@ class QueueGroup:
     batch: UploadBatch = field(default_factory=UploadBatch)
     cover_files: set[str] = field(default_factory=set)
     cover_selection_manual: bool = False
+    selected_template: str = ""
+    selected_thread: str = ""
 
     def cover_filepaths(self) -> list[str]:
         return [path for path in self.files if path in self.cover_files]
@@ -206,11 +208,24 @@ class _QueueModel(QAbstractItemModel):
             if role == Qt.FontRole:
                 return self.heading
             progress = group.batch.progress
+            if role == Qt.ToolTipRole or (role == Qt.DisplayRole and column == 2):
+                details = []
+                if progress.unsuccessful:
+                    details.append(f"{progress.unsuccessful} unsuccessful")
+                if group.selected_thread:
+                    details.append(f"Post to {group.selected_thread}")
+                if group.selected_template:
+                    details.append(group.selected_template)
+                if getattr(group, "gallery_name", ""):
+                    details.append(
+                        f"{group.gallery_name} ({getattr(group, 'gallery_service', '')})"
+                    )
+                if role == Qt.ToolTipRole:
+                    return "\n".join([group.title, *details])
+                return " · ".join(details) or None
             if role == Qt.DisplayRole:
                 if column == 0:
                     return f"{group.title} ({progress.finished}/{progress.total})"
-                if column == 2 and progress.unsuccessful:
-                    return f"{progress.unsuccessful} unsuccessful"
             if role == Qt.UserRole and column == 1:
                 return round(100 * progress.finished / max(1, progress.total))
             return None
@@ -459,6 +474,15 @@ class QueueView(QTreeView):
         self.header().setSectionResizeMode(0, QHeaderView.Stretch)
         self.setColumnWidth(1, 170)
         self.setColumnWidth(2, 220)
+        self._compact = False
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        compact = self.viewport().width() < 690
+        if compact != self._compact:
+            self._compact = compact
+            self.setColumnWidth(1, 100 if compact else 170)
+            self.setColumnWidth(2, 145 if compact else 220)
 
     def _external_drag(self, event, *, drop=False):
         if self.queue.busy:
@@ -508,6 +532,18 @@ class QueueView(QTreeView):
             i.row() for i in self.selectionModel().selectedRows() if not i.internalId()
         )
         return [self.queue.groups[i] for i in numbers]
+
+    def affected_groups(self) -> list[QueueGroup]:
+        """Batch options apply once to each selected heading or image's parent."""
+        indexes = self.selectionModel().selectedRows()
+        rows = {i.parent().row() if i.internalId() else i.row() for i in indexes}
+        return [self.queue.groups[i] for i in sorted(rows)]
+
+    def refresh_headings(self):
+        if self.queue.groups:
+            first = self.queue.index(0, 0)
+            last = self.queue.index(len(self.queue.groups) - 1, 2)
+            self.queue.dataChanged.emit(first, last)
 
     def add_group(
         self, title: str, paths: list[str], thumbnails: dict[str, bytes], cover_count: int = 0

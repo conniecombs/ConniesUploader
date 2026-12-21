@@ -144,3 +144,25 @@ def test_pixhost_upload_hash_stays_with_its_gallery():
     cfg = gallery_config(group, {"service": "turboimagehost", "gallery_id": "manual"})
     assert cfg["gallery_hash"] == "manual"
     assert "gallery_upload_hash" not in cfg
+
+
+def test_pixhost_assignment_cannot_borrow_another_gallerys_upload_hash():
+    default = {
+        "service": "pixhost.cc",
+        "gallery_hash": "default",
+        "gallery_upload_hash": "private",
+        "selected_gallery_upload_hash": "private",
+        "selected_gallery_by_service": {"pixhost.cc": {"id": "default", "upload_hash": "private"}},
+    }
+    group = SimpleNamespace(
+        gallery_id="public",
+        gallery_service="pixhost.cc",
+        pix_data={"gallery_hash": "stale", "gallery_upload_hash": "old"},
+    )
+    public = gallery_config(group, default)
+    assert public["gallery_hash"] == "public"
+    assert "gallery_upload_hash" not in public
+    assert "private" not in str(public)
+    group.gallery_upload_hash = "own"
+    assert gallery_config(group, default)["gallery_upload_hash"] == "own"
+    assert gallery_config(object(), default)["gallery_upload_hash"] == "private"

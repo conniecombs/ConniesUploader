@@ -87,6 +87,17 @@ def ordered_group_files(group) -> list[str]:
     ]
 
 
+def preview_images(files) -> list[tuple[str, str, str]]:
+    """Build local-only placeholder URLs for forum previews in output order."""
+    results = []
+    for index, path in enumerate(files, start=1):
+        name = os.path.basename(str(path or "").replace("\\", "/").rstrip("/"))
+        safe_name = file_handler.sanitize_filename(os.path.splitext(name)[0]) or f"image-{index}"
+        base = f"https://preview.invalid/{safe_name}"
+        results.append((f"{base}/viewer", f"{base}/thumb", f"{base}/direct"))
+    return results
+
+
 def linked_images(
     files: list[str], results: dict[str, tuple[str, str]], service_id: str
 ) -> list[tuple[str, str, str]]:

@@ -75,6 +75,14 @@ class SidecarBridge:
             instance.restart_for_config_change()
 
     @classmethod
+    def shutdown_if_started(cls) -> None:
+        """Close an existing bridge without starting one for an idle window."""
+        with cls._instance_lock:
+            instance = cls._instance
+        if instance is not None and not instance._shutdown_requested.is_set():
+            instance.shutdown()
+
+    @classmethod
     def get(cls) -> "SidecarBridge":
         """Return the process bridge singleton."""
         with cls._instance_lock:

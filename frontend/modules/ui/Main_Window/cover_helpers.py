@@ -214,19 +214,6 @@ class CoverHelpersMixin:
         self._refresh_cover_button(filepath)
 
     def _preview_group_results(self, group: Any) -> List[Tuple[str, str, str]]:
-        results = []
-        for index, file_path in enumerate(self._ordered_group_files_for_output(group), start=1):
-            preview_path = str(file_path or "").replace("\\", "/").rstrip("/")
-            name = os.path.basename(preview_path) or f"image-{index}"
-            safe_name = (
-                file_handler.sanitize_filename(os.path.splitext(name)[0]) or f"image-{index}"
-            )
-            base_url = f"https://preview.invalid/{safe_name}"
-            results.append(
-                (
-                    f"{base_url}/viewer",
-                    f"{base_url}/thumb",
-                    f"{base_url}/direct",
-                )
-            )
-        return results
+        from modules.group_output import preview_images
+
+        return preview_images(self._ordered_group_files_for_output(group))

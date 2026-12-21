@@ -2,9 +2,9 @@
 
 **Status — staged migration in progress.** The [opt-in Qt upload window](../guides/QT_PREVIEW.md)
 uses the shared upload queue, input checks, host configuration, templates,
-gallery resolution and output recovery. These are the first slices of
-phases 1 and 2. Tk remains the default and hosts the other windows. Full
-parity, beta, and retirement of Tk are future decisions.
+gallery resolution and output recovery. The second implementation stage
+adds the secondary windows described in Phase 3. Tk remains the default.
+Full parity, beta and retirement of Tk are future decisions.
 
 See the [queue prototype results and decision](../benchmarks/UI_COMPARISON.md)
 for the local comparison with the revised Tk queue on `WorkingBranch`.
@@ -211,9 +211,17 @@ passes by hand on all three systems.
 
 ### Phase 3 — Secondary windows
 
-One pull request each, in order of use: Credentials, Template Editor (with
-preview), Gallery Manager, Viper Tools and Posting History, Scheduled Posts,
-Diagnostics, template-recovery and settings-recovery notices.
+The optional Qt window now includes credentials, a Template Editor with
+preview, Gallery Manager, ViperGirls tools, Posting History, Scheduled
+Posts, Diagnostics and file recovery details. Batch options connect the
+queue to template overrides and forum targets. The Qt scheduler requires
+explicit activation for each session while Tk starts it automatically.
+
+Before beta, check native file dialogs, clipboard, tray and desktop
+integration across the three platforms. Compare appearance and geometry
+settings, import and upload checks, progress estimates and completion
+feedback against Tk. Verify packaged uploads and representative account
+workflows before changing the default.
 
 **Exit:** the whole parity checklist passes; no feature reachable only from
 the Tk UI.
