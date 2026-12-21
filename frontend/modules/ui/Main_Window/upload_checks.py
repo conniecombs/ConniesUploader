@@ -72,12 +72,9 @@ class UploadChecksMixin:
 
         pending_by_group = {}
         for grp in self.groups:
-            for fp in grp.files:
-                with self.lock:
-                    if self.file_widgets[fp]["state"] == "pending":
-                        if grp not in pending_by_group:
-                            pending_by_group[grp] = []
-                        pending_by_group[grp].append(fp)
+            batch = self._queue_batch(grp)
+            if pending := batch.pending():
+                pending_by_group[grp] = pending
 
         if not pending_by_group:
             self._notify_no_pending_upload()
@@ -147,10 +144,12 @@ class UploadChecksMixin:
             self.is_uploading = True
             self._refresh_start_button_state()
 
-            for files in pending_by_group.values():
+            for group, files in pending_by_group.items():
+                batch = self._queue_batch(group)
                 for fp in files:
                     with self.lock:
                         row_data = self.file_widgets[fp]
+                        batch.queue(fp)
                         row_data["state"] = "queued"
                         self._set_row_error(row_data, "")
                         row_data["status"].configure(text="Queued")
@@ -224,7 +223,7 @@ class UploadChecksMixin:
             for fp in files:
                 row = self.file_widgets.get(fp)
                 if row and row["state"] == "queued":
-                    self._reset_row_for_retry(row)
+                    self._reset_row_for_retry(fp, row)
                     if row.get("remove"):
                         row["remove"].configure(state="normal")
         self._configure_stop_button(False)

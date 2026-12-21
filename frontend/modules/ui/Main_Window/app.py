@@ -35,6 +35,7 @@ from .gallery_actions import GalleryActionsMixin
 from .layout import LayoutMixin
 from .menu_actions import MenuActionsMixin
 from .posting import PostingMixin
+from .queue_events import QueueEventsMixin
 from .runtime import RuntimeMixin
 from .settings import SettingsMixin
 from .upload_checks import UploadChecksMixin
@@ -49,6 +50,7 @@ class UploaderApp(
     UploadChecksMixin,
     CoverHelpersMixin,
     PostingMixin,
+    QueueEventsMixin,
     RuntimeMixin,
     DiagnosticsMixin,
     ctk.CTk,
@@ -120,6 +122,8 @@ class UploaderApp(
 
         # UI state
         self.file_widgets = {}
+        self._dirty_groups = None
+        self.saved_threads_data = {}
         self.groups = []
         self.import_epoch = 0
         self.import_counter = 0

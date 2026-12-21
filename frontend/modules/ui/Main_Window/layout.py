@@ -1211,8 +1211,7 @@ class LayoutMixin:
         self._refresh_start_button_state(readiness)
 
     def _pending_upload_count(self) -> int:
-        with self.lock:
-            return sum(1 for data in self.file_widgets.values() if data.get("state") == "pending")
+        return sum(self._queue_batch(group).pending_count for group in self.groups)
 
     def _configure_start_button(self, text: str, state: str, active: bool = False) -> None:
         if "btn_start" not in self.__dict__:

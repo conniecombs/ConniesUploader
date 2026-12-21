@@ -7,6 +7,8 @@ import re
 import urllib.parse
 from dataclasses import dataclass
 
+from modules.upload_queue import IN_FLIGHT
+
 from .common import (  # noqa: F401
     Any,
     AutoPoster,
@@ -56,16 +58,6 @@ from .common import (  # noqa: F401
     viper_storage,
     viper_ui,
 )
-
-# Row states that end a file's part in the current upload. A row only counts
-# toward completion the first time it enters one of these states.
-TERMINAL_ROW_STATES = frozenset({"success", "failed", "cancelled"})
-# Row states of files that belong to the running upload but have not finished.
-IN_FLIGHT_ROW_STATES = frozenset({"queued", "uploading"})
-GENERIC_FAILURE_REASON = "Upload failed without more detail."
-CANCELLED_REASON = "Upload cancelled."
-NO_LINK_REASON = "Host returned no link"
-
 
 _PIXHOST_HOST = re.compile(r"^(?:t(?P<shard>\d+)|img\d*)\.pixhost\.(?:to|cc)$")
 
@@ -168,29 +160,6 @@ class RuntimeMixin:
             logger.error(f"UI Loop Error: {e}", exc_info=True)
         finally:
             self.after(config.UI_UPDATE_INTERVAL_MS, self.update_ui_loop)
-
-    def _process_result_queue(self):
-        """Process upload results from result_queue."""
-        touched_files = []
-        try:
-            while True:
-                fp, img, thumb = self.result_queue.get_nowait()
-                viewer_url = str(img or "").strip()
-                thumb_url = str(thumb or "").strip()
-                with self.lock:
-                    self.results.append((fp, viewer_url, thumb_url))
-                    row_data = self.file_widgets.get(fp)
-                    if row_data is not None:
-                        if viewer_url:
-                            row_data["upload_result"] = (viewer_url, thumb_url)
-                            touched_files.append(fp)
-                        else:
-                            row_data.pop("upload_result", None)
-        except queue.Empty:
-            pass
-
-        for fp in touched_files:
-            self._update_group_progress(fp)
 
     def _process_ui_queue(self):
         """Process import, row, and thumbnail UI work in bounded batches."""
@@ -313,58 +282,6 @@ class RuntimeMixin:
 
         row_data["thumbnail_pending"] = False
 
-    def _process_progress_queue(self):
-        """Process progress updates from progress_queue (status changes, progress bars)."""
-        prog_limit = config.PROGRESS_UPDATE_BATCH_SIZE
-        try:
-            while prog_limit > 0:
-                item = self.progress_queue.get_nowait()
-                if len(item) > 3 and item[3] != self._upload_generation:
-                    # A Stop worker may have collected these before Clear List
-                    # and then waited for this bounded queue to have space.
-                    prog_limit -= 1
-                    continue
-                k = item[0]
-                if k == "activity":
-                    message, level = item[2]
-                    self.add_activity(message, level)
-                elif k == "register_pix_gal":
-                    new_data = item[2]
-                    if self._register_pixhost_gallery_for_finalization(new_data):
-                        gallery_hash = str(new_data.get("gallery_hash") or "")
-                        self.add_activity(
-                            f"Pixhost gallery {gallery_hash} registered for finalization."
-                        )
-                else:
-                    f = item[1]
-                    v = item[2]
-                    if f in self.file_widgets:
-                        w = self.file_widgets[f]
-                        if k == "gallery_url":
-                            self._apply_result_gallery_url(f, v)
-                        elif k == "status":
-                            status_text = str(v or "")
-                            if self._terminal_state_for_status(status_text):
-                                # The upload thread queues a file's result before
-                                # its terminal status, so a result that arrived
-                                # after this tick's result drain is waiting now.
-                                self._process_result_queue()
-                            if self._apply_terminal_status(f, w, status_text):
-                                pass
-                            elif w.get("state") in IN_FLIGHT_ROW_STATES:
-                                # A late "Preparing"/"Uploading" from a worker
-                                # that lost a race with Stop must not relabel
-                                # a row that already finished, nor a row added
-                                # again after Clear List.
-                                w["status"].configure(text=self._friendly_row_status(status_text))
-                        elif k == "prog":
-                            progress_value = self._normalize_progress_value(v)
-                            if progress_value is not None:
-                                w["prog"].set(progress_value)
-                prog_limit -= 1
-        except queue.Empty:
-            pass
-
     def _queue_activity_from_worker(self, message: str, level: str = "info") -> None:
         """Thread-safe add_activity: the UI loop shows it on the Tk thread."""
         if threading.current_thread() is threading.main_thread():
@@ -375,96 +292,6 @@ class RuntimeMixin:
             self.progress_queue.put(("activity", None, (str(message), str(level))), timeout=1.0)
         except queue.Full:
             logger.warning(f"Progress queue full; activity not shown: {message}")
-
-    @staticmethod
-    def _terminal_state_for_status(status_text: str) -> Optional[str]:
-        if status_text == "Done":
-            return "success"
-        if status_text == "Cancelled":
-            return "cancelled"
-        if status_text == "Failed" or status_text.lower().startswith("error"):
-            return "failed"
-        return None
-
-    @staticmethod
-    def _row_has_link(row: Dict[str, Any]) -> bool:
-        result = row.get("upload_result")
-        try:
-            return bool(str(result[0] or "").strip())
-        except (TypeError, IndexError):
-            return False
-
-    @staticmethod
-    def _failure_reason(status_text: str) -> str:
-        reason = status_text
-        if reason.lower().startswith("error:"):
-            reason = reason.split(":", 1)[1].strip()
-        return reason if reason and reason != "Failed" else GENERIC_FAILURE_REASON
-
-    def _apply_terminal_status(self, fp: str, row: Dict[str, Any], status_text: str) -> bool:
-        """Move a row into a terminal state, counting it toward completion once.
-
-        The sidecar reports a failure as a ``Failed`` status followed by an
-        ``error`` event with the reason; the second event only refines the
-        reason text. Returns False when the status is not terminal.
-        """
-        new_state = self._terminal_state_for_status(status_text)
-        if new_state is None:
-            return False
-        if row.get("state") not in TERMINAL_ROW_STATES | IN_FLIGHT_ROW_STATES:
-            # Not part of a running upload: a late status of a cleared upload
-            # for a file added again must not end (or count) the new row.
-            return True
-
-        name = os.path.basename(fp)
-        if row.get("state") not in TERMINAL_ROW_STATES and (
-            new_state == "success" and not self._row_has_link(row)
-        ):
-            # Never trust a "Done" without a link: the batch output needs one.
-            new_state = "failed"
-            status_text = f"error: {NO_LINK_REASON}"
-
-        if row.get("state") in TERMINAL_ROW_STATES:
-            if row.get("state") == "failed" and new_state == "failed":
-                reason = self._failure_reason(status_text)
-                if reason != GENERIC_FAILURE_REASON and row.get("error") != reason:
-                    had_generic_reason = row.get("error") == GENERIC_FAILURE_REASON
-                    self._set_row_error(row, reason)
-                    if had_generic_reason:
-                        self.add_activity(f"Failed {name}: {reason}.", "error")
-            return True
-
-        with self.lock:
-            self.upload_count += 1
-        row["state"] = new_state
-        row["prog"].set(1.0)
-        if row.get("remove"):
-            row["remove"].configure(state="normal")
-
-        if new_state == "success":
-            row["status"].configure(text="Uploaded")
-            self._set_row_progress_color(row, "#34C759")
-            self._set_row_error(row, "")
-            self._set_row_retry_visible(row, False)
-            self.add_activity(f"Uploaded {name}.", "success")
-        elif new_state == "cancelled":
-            row["status"].configure(text="Cancelled")
-            self._set_row_progress_color(row, "#8E8E93")
-            self._set_row_error(row, CANCELLED_REASON)
-            self._set_row_retry_visible(row, True)
-            self.add_activity(f"Cancelled {name}.", "warning")
-        else:
-            reason = self._failure_reason(status_text)
-            row["status"].configure(text="Failed")
-            self._set_row_progress_color(row, "#FF3B30")
-            self._set_row_error(row, reason)
-            self._set_row_retry_visible(row, True)
-            self.add_activity(f"Failed {name}: {reason}.", "error")
-
-        self._update_group_progress(fp)
-        if self.upload_total > 0:
-            self.overall_progress.set(self.upload_count / self.upload_total)
-        return True
 
     def _create_row(
         self,
@@ -482,6 +309,7 @@ class RuntimeMixin:
             pil_image: PIL Image object for thumbnail (or None)
             group_widget: CollapsibleGroupFrame to add the row to
         """
+        self._queue_batch(group_widget).add(fp)
         group_widget.add_file(fp)
         row = ctk.CTkFrame(group_widget.content_frame)
         row.pack(fill="x", pady=1)
@@ -673,7 +501,8 @@ class RuntimeMixin:
             group.is_completed = False
             group.completed_with_failures = False
 
-    def _reset_row_for_retry(self, row_data: Dict[str, Any]) -> None:
+    def _reset_row_for_retry(self, fp: str, row_data: Dict[str, Any]) -> None:
+        self._batch_for_row(fp, row_data).reset(fp)
         row_data["state"] = "pending"
         row_data.pop("upload_result", None)
         group = row_data.get("group")
@@ -702,7 +531,9 @@ class RuntimeMixin:
                 if row is None:
                     continue
                 removed.append(row)
-                if self.is_uploading and row.get("state") in IN_FLIGHT_ROW_STATES:
+                if row.get("group") is not None:
+                    self._queue_batch(row["group"]).remove(fp)
+                if self.is_uploading and row.get("state") in IN_FLIGHT:
                     self.upload_total = max(self.upload_count, self.upload_total - 1)
                 img_ref = row.get("image_ref")
                 if img_ref:
@@ -730,7 +561,7 @@ class RuntimeMixin:
             self.add_activity(f"{os.path.basename(filepath)} is not failed.", "warning")
             return
 
-        self._reset_row_for_retry(row_data)
+        self._reset_row_for_retry(filepath, row_data)
         self.add_activity(f"Retrying {os.path.basename(filepath)}.")
         self.start_upload()
 
@@ -801,54 +632,6 @@ class RuntimeMixin:
             progress /= 100.0
         return max(0.0, min(1.0, progress))
 
-    def _update_group_progress(self, fp):
-        with self.lock:
-            if fp not in self.file_widgets:
-                return
-        try:
-            with self.lock:
-                group = self.file_widgets[fp]["group"]
-            if not group.winfo_exists():
-                return
-            total = len(group.files)
-            if total == 0:
-                return
-            done = 0
-            failed = 0
-            for f in group.files:
-                with self.lock:
-                    if f in self.file_widgets:
-                        state = self.file_widgets[f]["state"]
-                        if state in TERMINAL_ROW_STATES:
-                            done += 1
-                            if state != "success":
-                                failed += 1
-            group.prog.set(done / total)
-            group.lbl_counts.configure(text=f"({done}/{total})")
-            if done == total and not group.is_completed:
-                if failed:
-                    group.mark_complete()
-                    group.completed_with_failures = True
-                    self.log(
-                        f"Warning: Output skipped for '{group.title}' because "
-                        f"{failed} upload(s) failed."
-                    )
-                    self.add_activity(
-                        f"Skipped output for {group.title}: {failed} upload(s) failed.",
-                        "warning",
-                    )
-                    self.generate_failed_group_output(group, failed)
-                elif self._group_has_complete_results(group):
-                    group.mark_complete()
-                    group.completed_with_failures = False
-                    self.generate_group_output(group)
-                else:
-                    logger.debug(
-                        f"Waiting for upload result URLs before completing group '{group.title}'."
-                    )
-        except Exception as e:
-            logger.error(f"Group Update Error: {e}", exc_info=True)
-
     def _recheck_group_output(self, group) -> None:
         """Give a batch its output once removing rows left only successful uploads.
 
@@ -868,9 +651,8 @@ class RuntimeMixin:
         )
         if has_normal_output:
             return
-        with self.lock:
-            states = [self.file_widgets.get(fp, {}).get("state") for fp in group.files]
-        if any(state != "success" for state in states):
+        progress = self._queue_batch(group).progress
+        if not progress.ready or progress.unsuccessful:
             return
         outputs_before = len(self.copyable_output_files)
         self._reset_group_completion(group)
@@ -1081,40 +863,8 @@ class RuntimeMixin:
             logger.warning(f"Could not copy output to clipboard: {exc}")
             return False
 
-    def _upload_result_map(self) -> Dict[str, Tuple[str, str]]:
-        res_map = {}
-        for fp, viewer_url, thumb_url in self.results:
-            viewer_url = str(viewer_url or "").strip()
-            thumb_url = str(thumb_url or "").strip()
-            if viewer_url:
-                res_map[fp] = (viewer_url, thumb_url)
-
-        with self.lock:
-            stored_results = {
-                fp: data.get("upload_result")
-                for fp, data in self.file_widgets.items()
-                if isinstance(data, dict)
-            }
-
-        for fp, result in stored_results.items():
-            if not result:
-                continue
-            try:
-                viewer_url, thumb_url = result[:2]
-            except (TypeError, ValueError):
-                continue
-            viewer_url = str(viewer_url or "").strip()
-            thumb_url = str(thumb_url or "").strip()
-            if viewer_url:
-                res_map[fp] = (viewer_url, thumb_url)
-        return res_map
-
-    def _group_has_complete_results(self, group) -> bool:
-        group_files = self._ordered_group_files_for_output(group)
-        if not group_files:
-            return False
-        res_map = self._upload_result_map()
-        return all(fp in res_map for fp in group_files)
+    def _upload_result_map(self, group) -> Dict[str, Tuple[str, str]]:
+        return self._queue_batch(group).results()
 
     def stop_upload(self):
         self.cancel_event.set()
@@ -1126,7 +876,7 @@ class RuntimeMixin:
         )
 
     def generate_group_output(self, group):
-        res_map = self._upload_result_map()
+        res_map = self._upload_result_map(group)
         group_results = []
         svc = config.normalize_service_id(self.settings.get("service", ""))
         group_files = self._ordered_group_files_for_output(group)
@@ -1155,57 +905,10 @@ class RuntimeMixin:
             )
             return
 
-        gallery = self._gallery_for_group(group, svc, self.settings) or {}
-        gal_id = str(gallery.get("id") or "")
-        cover_url = group_results[0][1] if group_results else ""
-
-        # Get thumbnail size for BBCode formatting
-        thumb_size = "250"  # Default
-        if svc == "imx.to":
-            thumb_size = self.settings.get("imx_thumb", "180")
-        elif svc == config.PIXHOST_SERVICE_ID:
-            thumb_size = self.settings.get("pix_thumb", "200")
-        elif svc == "turboimagehost":
-            thumb_size = self.settings.get("turbo_thumb", "200")
-        elif svc == "vipr.im":
-            thumb_size = self.settings.get("vipr_thumb", "170x170")
-            if "x" in str(thumb_size):
-                thumb_size = str(thumb_size).split("x")[0]
-        elif svc == "imagebam.com":
-            thumb_size = self.settings.get("imagebam_thumb", "180")
-        elif svc == "imgur.com":
-            thumb_size = self.settings.get("imgur_thumb", self.settings.get("thumbnail_size", "m"))
-
-        gal_link = str(gallery.get("url") or "")
-
-        target_name = str(getattr(group, "selected_thread", "") or "").strip()
-        try:
-            saved_threads = object.__getattribute__(self, "saved_threads_data")
-        except AttributeError:
-            saved_threads = {}
-        record = saved_threads.get(target_name, {}) if isinstance(saved_threads, dict) else {}
-        thread_id = self._thread_id_from_vipergirls_record(record)
-        batch_name = self._batch_display_name(group)
-        gallery_name = str(gallery.get("name") or batch_name)
-
-        ctx = {
-            "gallery_link": gal_link,
-            "gallery_name": gallery_name,
-            "gallery_id": gal_id,
-            "cover_url": cover_url,
-            "cover_count": len(self._cover_files_for_group(group)),
-            "thumb_size": thumb_size,
-            "batch_name": batch_name,
-            "folder_size": file_handler.format_file_collection_size(group_files),
-            "image_count": len(group_results),
-            "service": svc,
-            "thread_name": target_name if target_name != "Do Not Post" else "",
-            "thread_id": thread_id,
-            "upload_date": datetime.now().strftime("%Y-%m-%d"),
-        }
-        template_name = self._output_template_for_group(group)
-        text = self.template_mgr.apply(template_name, ctx, group_results)
+        rendered = self._render_group_output(group, group_results, self.settings)
+        text = rendered.content
         if not str(text or "").strip():
+            template_name = rendered.template_name
             self.log(
                 f"Warning: Output skipped for '{group.title}' because template "
                 f"'{template_name}' produced no text."
@@ -1256,11 +959,11 @@ class RuntimeMixin:
                     group.batch_index,
                     text,
                     tgt_thread,
-                    batch_name=self._batch_display_name(group),
+                    batch_name=rendered.batch_name,
                 )
                 if not_queued:
                     self.add_activity(
-                        f'ViperGirls post for "{self._batch_display_name(group)}" '
+                        f'ViperGirls post for "{rendered.batch_name}" '
                         f"was not queued: {not_queued}.",
                         "warning",
                     )
@@ -1271,7 +974,7 @@ class RuntimeMixin:
                 # The poster runs only for an upload session; a post queued
                 # now would wait unseen for the next one.
                 self.add_activity(
-                    f'Output for "{self._batch_display_name(group)}" was not posted to '
+                    f'Output for "{rendered.batch_name}" was not posted to '
                     f'"{tgt_thread}": the upload had already finished. '
                     "Use Schedule Post or post it manually.",
                     "warning",
@@ -1398,14 +1101,14 @@ class RuntimeMixin:
         if poster is None or not isinstance(batch_index, int):
             return
         if reason is None:
-            with self.lock:
-                states = [self.file_widgets.get(fp, {}).get("state") for fp in group.files]
-            reason = "upload cancelled" if "cancelled" in states else "upload failed"
+            batch = self._queue_batch(group)
+            cancelled = any(batch[fp].state == "cancelled" for fp in group.files)
+            reason = "upload cancelled" if cancelled else "upload failed"
         poster.skip(batch_index, reason)
 
     def generate_failed_group_output(self, group, failed_count: Optional[int] = None):
         self._skip_poster_for_group(group)
-        res_map = self._upload_result_map()
+        batch = self._queue_batch(group)
         group_files = self._ordered_group_files_for_output(group)
         svc = config.normalize_service_id(self.settings.get("service", ""))
 
@@ -1429,14 +1132,12 @@ class RuntimeMixin:
             lines.extend(["", "Files:"])
 
             for fp in group_files:
-                with self.lock:
-                    row_data = dict(self.file_widgets.get(fp, {}))
-                state = str(row_data.get("state") or "pending").strip().lower()
-                error = str(row_data.get("error") or "").strip()
+                item = batch[fp]
+                state, error = item.state, item.error
                 name = os.path.basename(fp)
                 if state == "success":
                     lines.append(f"- {name}: Uploaded")
-                    viewer_url, thumb_url = res_map.get(fp, ("", ""))
+                    viewer_url, thumb_url = item.result or ("", "")
                     if viewer_url:
                         lines.append(f"  URL: {viewer_url}")
                     if thumb_url:
@@ -1497,9 +1198,9 @@ class RuntimeMixin:
             return
         cnt = 0
         with self.lock:
-            for w in self.file_widgets.values():
+            for fp, w in self.file_widgets.items():
                 if w["state"] in ("failed", "cancelled"):
-                    self._reset_row_for_retry(w)
+                    self._reset_row_for_retry(fp, w)
                     cnt += 1
         if cnt:
             self.add_activity(f"Retrying {cnt} failed file(s).")

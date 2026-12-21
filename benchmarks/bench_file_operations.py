@@ -5,19 +5,20 @@
 Benchmarks for file operations including scanning, validation, and processing.
 """
 
-import time
-import tempfile
-import shutil
-from pathlib import Path
-from typing import List, Callable, Any
 import sys
-import os
+import tempfile
+import time
+from pathlib import Path
+from typing import Callable, List
 
-# Add parent directory to path for imports
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "frontend"))
 
-from modules.file_handler import scan_inputs, validate_file_size, validate_file_extension
-from modules.validation import sanitize_filename
+from modules.file_handler import (  # noqa: E402
+    sanitize_filename,
+    scan_inputs,
+    validate_file_extension,
+    validate_file_size,
+)
 
 
 class BenchmarkResult:
@@ -87,14 +88,15 @@ def bench_file_validation():
 
         # Benchmark file size validation
         result = benchmark(
-            validate_file_size, iterations=10000, file_path=test_files[0], max_size=100 * 1024 * 1024
+            validate_file_size,
+            iterations=10000,
+            file_path=test_files[0],
+            max_size=100 * 1024 * 1024,
         )
         print(result)
 
         # Benchmark file extension validation
-        result = benchmark(
-            validate_file_extension, iterations=10000, file_path=test_files[0]
-        )
+        result = benchmark(validate_file_extension, iterations=10000, file_path=test_files[0])
         print(result)
 
         # Benchmark filename sanitization
@@ -174,9 +176,9 @@ def bench_nested_directory_scanning():
 def main():
     """Run all file operation benchmarks."""
     print("\n")
-    print("╔" + "=" * 98 + "╗")
-    print("║" + " " * 20 + "CONNIE'S UPLOADER - FILE OPERATIONS BENCHMARKS" + " " * 32 + "║")
-    print("╚" + "=" * 98 + "╝")
+    print("=" * 100)
+    print("CONNIE'S UPLOADER - FILE OPERATIONS BENCHMARKS".center(100))
+    print("=" * 100)
 
     bench_file_validation()
     bench_directory_scanning()

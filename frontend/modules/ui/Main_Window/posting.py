@@ -3,6 +3,8 @@
 
 """Posting behavior for the main window."""
 
+from dataclasses import dataclass
+
 from .common import (  # noqa: F401
     Any,
     AutoPoster,
@@ -50,6 +52,17 @@ from .common import (  # noqa: F401
     tk,
     viper_storage,
 )
+
+
+@dataclass(frozen=True)
+class _RenderedGroup:
+    template_name: str
+    content: str
+    batch_name: str
+    target_name: str
+    thread_id: str
+    target_url: str
+    has_target: bool
 
 
 class PostingMixin:
@@ -107,79 +120,82 @@ class PostingMixin:
             else:
                 self.add_activity("Failed to schedule post.", "error")
 
+    def _render_group_output(
+        self,
+        group: Any,
+        group_results: List[Tuple[str, str, str]],
+        settings: Dict[str, Any],
+    ) -> _RenderedGroup:
+        """Render the same template for preview links and completed uploads."""
+        batch_name = self._batch_display_name(group)
+        target_name = str(getattr(group, "selected_thread", "") or "").strip() or "Do Not Post"
+        record = self.saved_threads_data.get(target_name)
+        thread_id = self._thread_id_from_vipergirls_record(record)
+        template_name = ""
+        content = ""
+        if group_results:
+            service_id = config.normalize_service_id(settings.get("service", ""))
+            gallery = self._gallery_for_group(group, service_id, settings) or {}
+            context = {
+                "gallery_link": str(gallery.get("url") or ""),
+                "gallery_name": str(gallery.get("name") or batch_name),
+                "gallery_id": str(gallery.get("id") or ""),
+                "cover_url": group_results[0][1],
+                "cover_count": len(self._cover_files_for_group(group)),
+                "thumb_size": self._thumbnail_size_for_service(service_id, settings),
+                "batch_name": batch_name,
+                "folder_size": file_handler.format_file_collection_size(group.files),
+                "image_count": len(group_results),
+                "service": service_id,
+                "thread_name": target_name if target_name != "Do Not Post" else "",
+                "thread_id": thread_id,
+                "upload_date": datetime.now().strftime("%Y-%m-%d"),
+            }
+            template_name = self._output_template_for_group(group)
+            content = self.template_mgr.apply(template_name, context, group_results)
+
+        return _RenderedGroup(
+            template_name=template_name,
+            content=content,
+            batch_name=batch_name,
+            target_name=target_name,
+            thread_id=thread_id,
+            target_url=str(record.get("url") or "") if isinstance(record, dict) else "",
+            has_target=bool(record),
+        )
+
     def _vipergirls_post_preview_data(
         self,
         group: Any,
         settings_override: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
-        settings = settings_override or self.settings
-        target_name = str(getattr(group, "selected_thread", "") or "Do Not Post")
-        try:
-            saved_threads = object.__getattribute__(self, "saved_threads_data")
-        except AttributeError:
-            saved_threads = {}
-        record = saved_threads.get(target_name, {})
-        thread_id = self._thread_id_from_vipergirls_record(record)
-        target_url = str(record.get("url") or "") if isinstance(record, dict) else ""
         group_results = self._preview_group_results(group)
-        group_files = self._ordered_group_files_for_output(group)
-        cover_url = group_results[0][1] if group_results else ""
-        service_id = settings.get("service", "")
-        gallery = self._gallery_for_group(group, service_id, settings) or {}
-        gallery_id = str(gallery.get("id") or "")
-        gallery_link = str(gallery.get("url") or "")
-        gallery_name = str(gallery.get("name") or self._batch_display_name(group))
-
-        ctx = {
-            "gallery_link": gallery_link,
-            "gallery_name": gallery_name,
-            "gallery_id": gallery_id,
-            "cover_url": cover_url,
-            "cover_count": len(self._cover_files_for_group(group)),
-            "thumb_size": self._thumbnail_size_for_service(service_id, settings),
-            "batch_name": self._batch_display_name(group),
-            "folder_size": file_handler.format_file_collection_size(group_files),
-            "image_count": len(group_results),
-            "service": service_id,
-            "thread_name": target_name if target_name != "Do Not Post" else "",
-            "thread_id": thread_id,
-            "upload_date": datetime.now().strftime("%Y-%m-%d"),
-        }
-        content = ""
-        if group_results:
-            content = self.template_mgr.apply(
-                self._output_template_for_group(group),
-                ctx,
-                group_results,
-            )
-
+        rendered = self._render_group_output(
+            group, group_results, settings_override or self.settings
+        )
         issues = []
-        if target_name == "Do Not Post":
+        if rendered.target_name == "Do Not Post":
             issues.append("No ViperGirls target is selected for this batch.")
-        elif not record:
-            issues.append(f'Target "{target_name}" is not saved.')
-        elif not thread_id:
-            issues.append(f'Target "{target_name}" has no usable thread ID.')
+        elif not rendered.has_target:
+            issues.append(f'Target "{rendered.target_name}" is not saved.')
+        elif not rendered.thread_id:
+            issues.append(f'Target "{rendered.target_name}" has no usable thread ID.')
         if not group_results:
             issues.append("This batch does not contain any files to preview.")
 
         return {
-            "batch_name": self._batch_display_name(group),
-            "target_name": target_name,
-            "thread_id": thread_id,
-            "target_url": target_url,
-            "content": content,
+            "batch_name": rendered.batch_name,
+            "target_name": rendered.target_name,
+            "thread_id": rendered.thread_id,
+            "target_url": rendered.target_url,
+            "content": rendered.content,
             "issues": issues,
         }
 
     def preview_vipergirls_post(self, group: Any) -> None:
         self.saved_threads_data = viper_storage.load_saved_threads()
-        try:
-            auto_poster = object.__getattribute__(self, "auto_poster")
-        except AttributeError:
-            auto_poster = None
-        if auto_poster:
-            auto_poster.saved_threads_data = self.saved_threads_data
+        if self.auto_poster:
+            self.auto_poster.saved_threads_data = self.saved_threads_data
         preview = self._vipergirls_post_preview_data(group)
         self._show_vipergirls_post_preview_dialog(preview)
 
@@ -344,11 +360,7 @@ class PostingMixin:
 
     def _vipergirls_queue_activity(self, group: Any, target_name: str) -> Tuple[str, str]:
         batch_name = self._batch_display_name(group)
-        try:
-            saved_threads = object.__getattribute__(self, "saved_threads_data")
-        except AttributeError:
-            saved_threads = {}
-        record = saved_threads.get(target_name)
+        record = self.saved_threads_data.get(target_name)
         thread_id = self._thread_id_from_vipergirls_record(record)
         if thread_id:
             return (

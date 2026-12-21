@@ -507,6 +507,7 @@ def test_start_button_enabled_with_pending_files_and_ready_host():
         "two.jpg": {"state": "pending"},
         "done.jpg": {"state": "success"},
     }
+    app.groups = [FakeGroup("Set", list(app.file_widgets))]
     app.is_uploading = False
     app.btn_start = FakeFrame()
     app.creds = {}
@@ -535,6 +536,7 @@ def test_start_button_disabled_when_host_needs_attention():
     app = make_app()
     app.lock = Lock()
     app.file_widgets = {"one.jpg": {"state": "pending"}}
+    app.groups = [FakeGroup("Set", list(app.file_widgets))]
     app.is_uploading = False
     app.btn_start = FakeFrame()
     app.creds = {}

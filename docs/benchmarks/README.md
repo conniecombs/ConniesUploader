@@ -8,7 +8,7 @@ The benchmark scripts live in the repository's `benchmarks/` directory. This pag
 Tests the performance of file scanning, validation, and processing operations:
 - File size validation
 - File extension validation
-- Filename validation
+- Filename sanitization
 - Directory scanning (various file counts)
 - Nested directory scanning
 
@@ -19,7 +19,16 @@ Tests the performance of image processing operations:
 - Image resizing
 - Batch processing operations
 
+### 3. Upload Progress (`bench_upload_progress.py`)
+
+The offline benchmark feeds successful results and terminal status events through the
+app's queues using fake widgets from the frontend tests. It covers single groups of
+25, 500 and 1,000 files, plus 1,000 files split across 20 groups. It checks that every
+file finishes and each group triggers exactly one successful output callback.
+
 ## Running Benchmarks
+
+Run from the repository root with the dependencies in `frontend/requirements.txt` installed.
 
 ### Run All Benchmarks
 ```bash
@@ -28,6 +37,9 @@ python benchmarks/bench_file_operations.py
 
 # Run image processing benchmarks
 python benchmarks/bench_image_processing.py
+
+# Run five trials per upload progress case
+python benchmarks/bench_upload_progress.py --repeat 5
 ```
 
 ### Run Individual Benchmarks
@@ -35,11 +47,17 @@ python benchmarks/bench_image_processing.py
 # From project root
 python -m benchmarks.bench_file_operations
 python -m benchmarks.bench_image_processing
+python -m benchmarks.bench_upload_progress --repeat 5
 ```
 
 ## Understanding Results
 
-Each benchmark displays results in the following format:
+Upload progress reports the number of file paths visited while iterating group lists,
+the output callback count and median processing time in milliseconds. Compare the
+500-file and 1,000-file visit counts to see how work grows. Compare timings on the
+same machine. They exclude setup, Tk rendering, network transfers and output writes.
+
+The file and image benchmarks report throughput.
 ```
 benchmark_name                           | iterations | total_time | avg_time/op | ops/sec
 ---------------------------------------- | ---------- | ---------- | ----------- | ----------

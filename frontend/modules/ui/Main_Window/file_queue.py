@@ -393,12 +393,14 @@ class FileQueueMixin:
             return []
 
         queued_files = []
+        batch = self._queue_batch(group_widget)
         with self._import_lock():
             for filepath in files:
                 if filepath in self.file_widgets or filepath in self.pending_filepaths:
                     logger.debug(f"File already queued, skipping: {filepath}")
                     continue
                 self.pending_filepaths.add(filepath)
+                batch.add(filepath)
                 self.pending_ui_rows.append((epoch, filepath, group_widget, show_previews))
                 queued_files.append(filepath)
 

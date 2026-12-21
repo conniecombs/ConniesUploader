@@ -308,7 +308,11 @@ class DragDropMixin:
             except (tk.TclError, AttributeError) as e:
                 logger.debug(f"Could not repack queue row: {e}")
 
-    def _refresh_after_reorder(self):
+    def _refresh_after_reorder(self, group=None):
+        if group is not None:
+            batch = vars(group).get("upload_batch")
+            if batch is not None:
+                batch.reorder(group.files)
         if hasattr(self, "_refresh_queue_state"):
             self._refresh_queue_state()
 
@@ -356,7 +360,7 @@ class DragDropMixin:
                 return False
 
         self._repack_group_rows(group)
-        self._refresh_after_reorder()
+        self._refresh_after_reorder(group)
         self._apply_file_selection_styles()
         if announce:
             self._announce_files_move(moving_files)
@@ -418,7 +422,7 @@ class DragDropMixin:
             group.files.insert(new_index, group.files.pop(old_index))
 
         self._repack_group_rows(group)
-        self._refresh_after_reorder()
+        self._refresh_after_reorder(group)
         self._apply_file_selection_styles()
         if announce:
             self._announce_file_move(filepath)
@@ -471,7 +475,7 @@ class DragDropMixin:
             group.files[:] = sorted_files
 
         self._repack_group_rows(group)
-        self._refresh_after_reorder()
+        self._refresh_after_reorder(group)
         self._apply_file_selection_styles()
         if hasattr(self, "add_activity"):
             self.add_activity(activity)
@@ -621,6 +625,9 @@ class DragDropMixin:
         is_cover_file = getattr(old_group, "is_cover_file", None)
         was_cover = bool(is_cover_file(fp)) if callable(is_cover_file) else False
         old_group.remove_file(fp)
+        old_batch = vars(old_group).get("upload_batch")
+        if old_batch is not None:
+            old_batch.remove(fp)
         self._remove_empty_group_if_needed(old_group)
         if before_widget:
             target_fp = self._filepath_for_row(before_widget)
@@ -656,7 +663,7 @@ class DragDropMixin:
         if self.var_show_previews.get():
             self.thumb_executor.submit(self._thumb_worker, [fp], new_group, True)
 
-        self._refresh_after_reorder()
+        self._refresh_after_reorder(new_group)
         return True
 
     def _move_files_to_group(self, filepaths, new_group, before_widget=None):
