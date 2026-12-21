@@ -5,7 +5,7 @@
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QUrl
+from PySide6.QtCore import Qt, QTimer, QUrl
 from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -20,7 +20,6 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QMenu,
     QMessageBox,
-    QPlainTextEdit,
     QProgressBar,
     QPushButton,
     QScrollArea,
@@ -37,7 +36,10 @@ from modules.settings_manager import SettingsManager
 from modules.template_manager import TemplateManager
 from modules.upload_results import collect_secrets, redact_secrets
 
+from .checks import select_jobs
 from .credentials import CredentialsDialog
+from .desktop import DEFAULT_PANES, DEFAULT_SIZE, DesktopPreferences
+from .feedback import Feedback
 from .imports import Importer
 from .queue_view import QueueView
 from .settings import HostSettings
@@ -56,7 +58,7 @@ class MainWindow(QMainWindow):
     ):
         super().__init__()
         self.setWindowTitle(f"Connie’s Uploader {config.APP_VERSION} · Qt preview")
-        self.resize(1190, 800)
+        self.resize(*DEFAULT_SIZE)
         self.setMinimumSize(930, 620)
         self.store = settings_manager or SettingsManager()
         self.settings = self.store.load()
@@ -70,17 +72,26 @@ class MainWindow(QMainWindow):
             self.view, self.templates, history_dir or Path(config.USER_DATA_DIR, "history")
         )
         self._build(output_dir or self.settings.get("qt_output_directory") or Path.cwd() / "Output")
-        self.tools = WindowTools(self)
         self._setup_tray()
+        self.desktop = DesktopPreferences(self)
+        self.tools = WindowTools(self)
+        self.clock = QTimer(self)
+        self.clock.setInterval(1000)
+        self.clock.timeout.connect(self._estimate)
         self.host.changed.connect(self._host_changed)
         self.view.queue_changed.connect(self.refresh)
         self.view.files_dropped.connect(self.import_paths)
+        self.view.retry_requested.connect(lambda paths: self.start(retry=True, paths=paths))
+        self.view.remove_requested.connect(self._remove)
+        self.view.options_requested.connect(self.tools.batch_options)
+        self.view.activity.connect(self.note)
         self.view.selectionModel().selectionChanged.connect(self._selection)
         self.uploads.changed.connect(self.refresh)
         self.uploads.activity.connect(self.note)
         self.uploads.completed.connect(self._complete)
         self.imports.changed.connect(self.refresh)
         self.imports.activity.connect(self.note)
+        self.imports.report.connect(self.feedback.import_report)
         self._cover_count = self.host.cover_count
         self.refresh()
         self.note(
@@ -112,9 +123,12 @@ class MainWindow(QMainWindow):
         bar.addStretch()
         self.add_files = self._button(bar, "Add files…", self._files, QKeySequence.Open)
         self.add_folder = self._button(bar, "Add folder…", self._folder, "Ctrl+Shift+O")
+        self.check_button = self._button(
+            bar, "Check upload", self.check_upload, "Ctrl+Shift+Return"
+        )
         self.clear_button = self._button(bar, "Clear list", self.clear, "Ctrl+Delete")
 
-        split = QSplitter()
+        self.splitter = split = QSplitter()
         layout.addWidget(split, 1)
         self.sidebar = QScrollArea()
         self.sidebar.setWidgetResizable(True)
@@ -169,7 +183,7 @@ class MainWindow(QMainWindow):
         right = QWidget()
         split.addWidget(right)
         split.setStretchFactor(1, 1)
-        split.setSizes([330, 810])
+        split.setSizes(DEFAULT_PANES)
         queue_layout = QVBoxLayout(right)
         queue_layout.setContentsMargins(6, 0, 0, 0)
         edit = QHBoxLayout()
@@ -185,12 +199,9 @@ class MainWindow(QMainWindow):
         self.remove = self._button(edit, "Remove", self._remove)
         QShortcut(QKeySequence.Delete, self.view, self._remove, context=Qt.WidgetShortcut)
         queue_layout.addWidget(self.view, 1)
-        self.activity = QPlainTextEdit()
-        self.activity.setReadOnly(True)
-        self.activity.setMaximumBlockCount(200)
-        self.activity.setMaximumHeight(112)
-        self.activity.setAccessibleName("Activity and upload checks")
-        queue_layout.addWidget(self.activity)
+        self.feedback = Feedback(self)
+        self.activity = self.feedback.activity
+        queue_layout.addWidget(self.feedback)
         folder = QHBoxLayout()
         queue_layout.addLayout(folder)
         folder.addWidget(QLabel("Output"))
@@ -217,6 +228,8 @@ class MainWindow(QMainWindow):
         self.upload.setDefault(True)
         self.state = QLabel()
         self.statusBar().addWidget(self.state, 1)
+        self.eta = QLabel()
+        self.statusBar().addWidget(self.eta)
 
     def _setup_tray(self):
         icon = self.style().standardIcon(QStyle.SP_FileDialogListView)
@@ -240,6 +253,10 @@ class MainWindow(QMainWindow):
 
     def note(self, text):
         self.activity.appendPlainText(str(text))
+
+    def _estimate(self):
+        run = self.uploads.run
+        self.eta.setText(run.estimate() if run and self.uploads.phase == "Uploading" else "")
 
     def _host_changed(self):
         if self._cover_count != self.host.cover_count:
@@ -273,13 +290,26 @@ class MainWindow(QMainWindow):
         if self.uploads.unsaved:
             label += f"   ·   {len(self.uploads.unsaved)} incomplete saves"
         self.state.setText(label)
-        self.progress.setRange(0, 0 if self.imports.busy else max(1, total))
-        self.progress.setValue(finished)
+        run = self.uploads.run
+        if self.uploads.busy and run:
+            self.progress.setRange(0, 100)
+            self.progress.setValue(int(run.fraction * 100))
+            self.progress.setFormat(f"{len(run.finished):,} / {run.total:,}  ·  %p%")
+            if not self.clock.isActive():
+                self.clock.start()
+        else:
+            self.clock.stop()
+            self.progress.setFormat("%p%")
+            self.progress.setRange(0, 0 if self.imports.busy else max(1, total))
+            self.progress.setValue(finished)
+        self._estimate()
+        self.feedback.fix_button.setEnabled(not busy)
         for widget in (self.sidebar, self.browse, self.add_files, self.add_folder):
             widget.setEnabled(not busy)
         self.clear_button.setEnabled(bool(counts) or self.imports.busy)
         self.upload.setEnabled(not busy and any(b.pending_count for b in self.view.batches))
         self.retry.setEnabled(not busy and bool(failed))
+        self.check_button.setEnabled(self.upload.isEnabled() or self.retry.isEnabled())
         self.stop_button.setEnabled(self.imports.busy or self.uploads.can_stop)
         self.copy_button.setEnabled(not busy and bool(self.uploads.texts))
         self.schedule_button.setEnabled(self.copy_button.isEnabled())
@@ -314,6 +344,7 @@ class MainWindow(QMainWindow):
             incomplete = [g for g in self.view.groups if g.batch.progress.unsuccessful]
             if self.view.remove_selected():
                 self.uploads.recheck(incomplete)
+                self._summary()
 
     def _choose_output(self):
         path = QFileDialog.getExistingDirectory(self, "Save uploads to", self.output_dir.text())
@@ -322,7 +353,24 @@ class MainWindow(QMainWindow):
             self.refresh()
 
     def _open_output(self):
-        QDesktopServices.openUrl(QUrl.fromLocalFile(self.output_dir.text()))
+        # A change of destination after the run must not hide its saved files.
+        folder = (
+            Path(self.uploads.files[-1]).parent
+            if self.uploads.files
+            else Path(self.output_dir.text())
+        )
+        self._open_folder(folder)
+
+    def _open_history(self):
+        self._open_folder(Path(self.uploads.history_dir))
+
+    def _open_folder(self, folder):
+        while not folder.is_dir() and folder.parent != folder:
+            folder = folder.parent
+        if not folder.is_dir() or not QDesktopServices.openUrl(
+            QUrl.fromLocalFile(str(folder.absolute()))
+        ):
+            self.note("Could not open the folder. Check the path and permissions.")
 
     def _load_credentials(self):
         if self.credentials is None:
@@ -348,6 +396,7 @@ class MainWindow(QMainWindow):
             show_previews=self.previews.isChecked(),
         )
         if save:
+            cfg.update(self.desktop.preferences())
             cfg.update(
                 qt_output_directory=self.output_dir.text(), qt_folder_mode=self.mode.currentData()
             )
@@ -361,28 +410,57 @@ class MainWindow(QMainWindow):
         else:
             self.note("Saved preferences.")
 
-    def start(self, *, retry=False):
+    def check_upload(self):
+        self.start(retry=not self.upload.isEnabled(), check_only=True)
+
+    def start(self, *, retry=False, paths=None, check_only=False):
         if self.imports.busy or self.uploads.busy:
             return
         plugin = self.host.plugin
-        if plugin.metadata.get("credentials") and (
+        checks = select_jobs(self.view.groups, plugin.id, retry=retry, paths=paths)
+        needs_account = plugin.metadata.get("credentials") and (
             plugin.id == "imgur.com" or not self.host.anonymous.isChecked()
-        ):
+        )
+        if needs_account or any(g.selected_thread for g in checks.jobs):
             if not self._load_credentials():
-                return
+                checks.problem("Unlock your keyring and check credentials.", "credentials")
         try:
-            issues = self.host.issues(self.credentials or {})
-            if issues:
-                self.note("\n".join(issues))
-                return
             cfg = self._configuration()
-            creds = self.host.upload_credentials(self.credentials or {})
-            self.uploads.start(
-                cfg, plugin, creds, self.output_dir.text(), retry=retry, confirm=self.tools.confirm
+            account = self.credentials or {}
+            checks.validate(
+                settings=cfg,
+                plugin=plugin,
+                directory=self.output_dir.text(),
+                history=self.uploads.history_dir,
+                host_issues=self.host.issues(account),
+                credentials=account,
             )
+            if not checks.issues:
+                if check_only:
+                    self.uploads.check_engine(cfg)
+                else:
+                    self.uploads.start(
+                        cfg,
+                        plugin,
+                        self.host.upload_credentials(account),
+                        self.output_dir.text(),
+                        checks,
+                        confirm=self.tools.confirm,
+                    )
         except Exception as exc:
             message = redact_secrets(str(exc), collect_secrets(self.credentials or {}))
-            self.note(f"Could not start upload. {message}")
+            checks.problem(f"Could not check or start upload. {message}")
+        self.feedback.upload_report(checks, show=check_only)
+        if checks.issues:
+            self.note("\n".join(checks.issues[:5]))
+        elif check_only:
+            self.note("Upload checks passed. No files were sent.")
+        elif self.uploads.busy:
+            self.feedback.results.setPlainText("Upload in progress.")
+            self.feedback.setCurrentWidget(self.activity)
+        for detail in checks.details:
+            if detail.startswith("Select ") or "Automatic gallery" in detail:
+                self.note(detail)
         self.refresh()
 
     def stop(self):
@@ -394,15 +472,28 @@ class MainWindow(QMainWindow):
     def clear(self):
         self.imports.stop()
         self.uploads.clear()
+        self.feedback.reset()
+        self.feedback.setCurrentWidget(self.activity)
         self.note("Queue cleared.")
 
     def _copy(self):
         if self.uploads.texts:
             QApplication.clipboard().setText("\n\n".join(self.uploads.texts))
+            if self.uploads.run:
+                self.uploads.run.copied = True
+                self._summary()
             self.note("Copied upload output.")
 
     def _retry_save(self):
         self.uploads.retry_save(self.output_dir.text())
+        self._summary()
+
+    def _summary(self):
+        run = self.uploads.run
+        if run and run.elapsed is not None:
+            self.feedback.results.setPlainText(
+                run.summary(self.uploads.files, self.uploads.unsaved)
+            )
 
     def _complete(self):
         if self.uploads.settings.get("auto_copy") and self.uploads.texts:
@@ -411,6 +502,8 @@ class MainWindow(QMainWindow):
             f"Finished. {len(self.uploads.files)} file(s) saved. "
             f"{len(self.uploads.unsaved)} incomplete save(s)."
         )
+        self._summary()
+        self.feedback.reveal(self.feedback.results)
 
     def quit(self):
         self.to_tray.setChecked(False)
@@ -445,6 +538,7 @@ class MainWindow(QMainWindow):
     def shutdown(self):
         if not self._closed:
             self._closed = True
+            self.clock.stop()
             self.tray.hide()
             self.tools.stop_scheduler()
             self.imports.close()

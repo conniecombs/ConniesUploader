@@ -53,6 +53,7 @@ def support_report(window):
             f"PySide6: {pyside_version} / Qt {qVersion()} ({QApplication.platformName()})",
             f"Upload engine: {engine}",
             f"Host: {window.host.plugin.id} ({window.host.service.count()} plugins)",
+            f"Worker count: {window.host.workers.value()}",
             f"Thread limit: {window.host.threads.value()}",
             f"Batches: {len(batches)}",
             f"Images: {sum(p.total for p in batches)}",

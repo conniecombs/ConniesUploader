@@ -87,11 +87,21 @@ class HostSettings(QWidget):
         self._plugins = PluginManager()
         self._controls = {}
         self.service = QComboBox()
+        self.workers = QSpinBox()
+        self.workers.setRange(config.MIN_WORKER_COUNT, config.MAX_WORKER_COUNT)
+        try:
+            workers = int(settings.get("global_worker_count", config.DEFAULT_WORKER_COUNT))
+        except (TypeError, ValueError, OverflowError):
+            workers = config.DEFAULT_WORKER_COUNT
+        self.workers.setValue(max(config.MIN_WORKER_COUNT, min(config.MAX_WORKER_COUNT, workers)))
+        self.workers.setToolTip(
+            "Number of Go workers. Changes take effect at the next engine start."
+        )
         self.threads = QSpinBox()
         self.threads.setRange(config.MIN_THREAD_COUNT, config.MAX_THREAD_COUNT)
         try:
             limit = int(settings.get("global_thread_limit", config.DEFAULT_THREAD_COUNT))
-        except (ValueError, TypeError):
+        except (ValueError, TypeError, OverflowError):
             limit = config.DEFAULT_THREAD_COUNT
         self.threads.setValue(max(config.MIN_THREAD_COUNT, min(config.MAX_THREAD_COUNT, limit)))
         self.auto_gallery = QCheckBox("One gallery per folder")
@@ -104,6 +114,7 @@ class HostSettings(QWidget):
         form.setContentsMargins(0, 0, 0, 0)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         form.addRow("Image host", self.service)
+        form.addRow("Worker count", self.workers)
         form.addRow("Thread limit", self.threads)
         form.addRow(self.anonymous)
         form.addRow(self.auto_gallery)
@@ -122,6 +133,7 @@ class HostSettings(QWidget):
         self.auto_gallery.toggled.connect(self._show_host)
         self.anonymous.toggled.connect(self._set_anonymous)
         self.threads.valueChanged.connect(self.changed)
+        self.workers.valueChanged.connect(self.changed)
 
     def _make_page(self, plugin):
         service = plugin.id
@@ -243,6 +255,7 @@ class HostSettings(QWidget):
             cfg.pop(key, None)
         cfg.update(
             service=service,
+            global_worker_count=self.workers.value(),
             global_thread_limit=self.threads.value(),
             auto_gallery=self._automatic(),
         )

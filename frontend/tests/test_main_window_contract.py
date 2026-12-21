@@ -329,8 +329,7 @@ def test_global_thread_limit_is_bounded_without_rewriting_service_thread_vars():
         assert getattr(app, var_name).get() == default
 
 
-@pytest.mark.unit
-def test_gather_settings_clamps_worker_and_changed_global_thread_limit():
+def _settings_app():
     app = make_app()
     app.var_service = FakeVar("imx.to")
     app.var_global_worker_count = FakeVar(99)
@@ -345,6 +344,29 @@ def test_gather_settings_clamps_worker_and_changed_global_thread_limit():
     app.var_show_previews = FakeVar(True)
     app.var_separate_batches = FakeVar(False)
     app.var_appearance_mode = FakeVar("System")
+    return app
+
+
+@pytest.mark.unit
+def test_gather_settings_preserves_qt_preferences_without_forwarding_unknown_keys():
+    app = _settings_app()
+    desktop = {
+        "qt_output_directory": "images",
+        "qt_folder_mode": "immediate",
+        "qt_window": "12345678",
+        "qt_sidebar_width": 378,
+        "qt_close_to_tray": True,
+    }
+    app.settings = {**desktop, "appearance_mode": "Light", "qt_token": "private"}
+    gathered = UploaderApp._gather_settings(app)
+    assert {key: gathered[key] for key in desktop} == desktop
+    assert gathered["appearance_mode"] == "System"
+    assert "qt_token" not in gathered
+
+
+@pytest.mark.unit
+def test_gather_settings_clamps_worker_and_changed_global_thread_limit():
+    app = _settings_app()
 
     gathered = UploaderApp._gather_settings(app)
 

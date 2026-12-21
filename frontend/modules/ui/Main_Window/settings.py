@@ -298,6 +298,17 @@ class SettingsMixin:
             # file reaches the upload and survives the save at Start.
             "legacy_upload_parsing": self.settings.get("legacy_upload_parsing") is True,
         }
+        # Tk saves a new configuration at upload start. Keep the other
+        # interface's desktop choices when switching between launchers.
+        for key in (
+            "qt_output_directory",
+            "qt_folder_mode",
+            "qt_window",
+            "qt_sidebar_width",
+            "qt_close_to_tray",
+        ):
+            if key in self.settings:
+                cfg[key] = self.settings[key]
 
         settings_view = self.__dict__.get("settings_view")
         if settings_view is None:

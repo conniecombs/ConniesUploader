@@ -134,8 +134,23 @@ shows the exact report available for copying or exporting. It includes
 runtime versions and queue counts and excludes activity text, paths,
 credentials, gallery identifiers and post bodies.
 
-Use Tk for Explorer integration and the full set of appearance and
-window preferences. Cross-platform desktop checks are still in progress.
+## Desktop and queue controls
+
+The Stage 3 checkpoint adds **Check upload** to validate the queue and
+local engine without sending files. Review **Import checks**, **Upload
+checks** and **Results** below the queue. **Fix** can select invalid rows
+for review. Use **View** to reopen hidden reports or reset the layout.
+Progress estimates and results refer to the current run, including retries.
+
+Right-click rows for sorting, reordering and retry actions. Use **C** to
+toggle covers and **Ctrl+Up/Down** to move a pending selection. Choose
+**View → Appearance** for system, light or dark mode. **Save preferences**
+also saves window placement, sidebar width and the close-to-tray choice.
+
+On Windows, **Tools → Windows Explorer shortcut** installs or removes
+a separate folder command for your account after confirmation. It opens
+the selected folder in Qt. Uploading still requires **Start upload**.
+Cross-platform desktop and packaged checks remain in progress.
 
 ## Implementation and verification
 

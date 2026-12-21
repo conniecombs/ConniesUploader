@@ -31,7 +31,8 @@ def preview(path):
 class Importer(QObject):
     _rows = Signal(object, str, list)
     _previews = Signal(object, str, dict)
-    _finished = Signal(object, list)
+    _finished = Signal(object, list, int)
+    report = Signal(str, bool)
     changed = Signal()
     activity = Signal(str)
 
@@ -55,6 +56,7 @@ class Importer(QObject):
             return
         self.covers = covers
         self.count = 0
+        self.batches = 0
         self.token = token = Event()
         known = set(self.view.paths())
         self.view.set_busy(True)
@@ -62,6 +64,7 @@ class Importer(QObject):
 
         def work():
             issues = []
+            duplicates = 0
             try:
                 scan = queue_inputs.scan_import_inputs(paths, mode, cancelled=token)
                 issues.extend(scan["rejected_details"])
@@ -76,6 +79,7 @@ class Importer(QObject):
                     if token.is_set():
                         return
                     fresh = list(dict.fromkeys(p for p in files if p not in known))
+                    duplicates += len(files) - len(fresh)
                     if not fresh:
                         continue
                     known.update(fresh)
@@ -92,6 +96,8 @@ class Importer(QObject):
                             try:
                                 if data := preview(path):
                                     images[path] = data
+                                else:
+                                    issues.append(f"No preview for {os.path.basename(path)}.")
                             except (OSError, RuntimeError, ValueError):
                                 issues.append(f"No preview for {os.path.basename(path)}.")
                         if images:
@@ -99,7 +105,7 @@ class Importer(QObject):
             except Exception as exc:
                 issues.append(f"Could not finish importing. {exc}")
             finally:
-                self._finished.emit(token, issues)
+                self._finished.emit(token, issues, duplicates)
 
         self.pool.start(work)
 
@@ -107,25 +113,35 @@ class Importer(QObject):
         if token is self.token:
             self.groups[paths[0]] = self.view.add_group(title, paths, {}, self.covers)
             self.count += len(paths)
+            self.batches += 1
 
     def _apply(self, token, key, images):
         if token is self.token and (group := self.groups.get(key)):
             self.view.update_thumbnails(group, images)
 
-    def _done(self, token, issues):
+    def _done(self, token, issues, duplicates):
         if token is not self.token:
             return
-        self.activity.emit(f"Added {self.count} new image(s).")
+        summary = (
+            f"Images added: {self.count:,} · Batches: {self.batches:,} · "
+            f"Duplicates skipped: {duplicates:,}"
+        )
+        self.activity.emit(summary)
+        self.report.emit("\n".join([summary, *issues]), bool(duplicates or issues))
         if issues:
             self.activity.emit("\n".join(issues[:5]))
             if len(issues) > 5:
                 self.activity.emit(f"{len(issues)-5} more import issues.")
-        self.stop()
+        self.stop(cancelled=False)
 
-    def stop(self):
+    def stop(self, *, cancelled=True):
         if self.token:
             self.token.set()
             self.token = None
+            if cancelled:
+                summary = f"Import stopped. Kept {self.count:,} images from this import."
+                self.activity.emit(summary)
+                self.report.emit(summary, True)
             self.groups.clear()
             self.view.set_busy(False)
             self.changed.emit()

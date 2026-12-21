@@ -3,6 +3,7 @@
 
 """Connect secondary windows to the same templates, batches and account as the uploader."""
 
+import sys
 from uuid import uuid4
 
 from PySide6.QtCore import QObject, Qt, Signal
@@ -30,7 +31,20 @@ class WindowTools(QObject):
         self.window = window
         self.scheduler = None
         self.scheduled_result.connect(self._result, Qt.QueuedConnection)
+        file_menu = window.menuBar().addMenu("&File")
+        self.file_actions = []
+        for button in (
+            window.add_files,
+            window.add_folder,
+            window.check_button,
+            window.save_button,
+        ):
+            action = file_menu.addAction(button.text(), button.click)
+            self.file_actions.append((action, button))
+        file_menu.addSeparator()
+        file_menu.addAction("E&xit", window.quit)
         menu = window.menuBar().addMenu("&Tools")
+        self.credentials_action = menu.addAction("Host credentials…", window._credentials)
         self.batch_action = menu.addAction("Batch options…", self.batch_options)
         self.templates_action = menu.addAction("Template editor…", self.templates)
         self.galleries_action = menu.addAction("Gallery manager…", self.galleries)
@@ -43,7 +57,31 @@ class WindowTools(QObject):
         self.run_action.setCheckable(True)
         self.run_action.triggered.connect(self.toggle_scheduler)
         menu.addSeparator()
+        if sys.platform == "win32":
+            from .explorer import configure
+
+            menu.addAction("Windows Explorer shortcut…", lambda: configure(window))
         menu.addAction("Diagnostics…", self.diagnostics)
+        view = window.menuBar().addMenu("&View")
+        feedback = window.feedback
+        for index in range(feedback.count()):
+            page = feedback.widget(index)
+            view.addAction(
+                feedback.tabText(index), lambda checked=False, page=page: feedback.reveal(page)
+            )
+        view.addAction("Clear activity", feedback.activity.clear)
+        view.addSeparator()
+        self.view_actions = []
+        for field in (window.previews, window.separate):
+            action = view.addAction(field.text())
+            action.setCheckable(True)
+            action.setChecked(field.isChecked())
+            action.toggled.connect(field.setChecked)
+            field.toggled.connect(action.setChecked)
+            self.view_actions.append(action)
+        view.addSeparator()
+        window.desktop.add_view_menu(view)
+        window.desktop.reset_action.triggered.connect(feedback.show)
         self.recovery = recovery_details(window.store, window.templates)
         if self.recovery:
             notice = QPushButton("File recovery details…")
@@ -54,7 +92,15 @@ class WindowTools(QObject):
             )
 
     def refresh(self, busy):
-        for action in (self.templates_action, self.galleries_action, self.viper_action):
+        for action, button in self.file_actions:
+            action.setEnabled(button.isEnabled())
+        for action in (
+            self.templates_action,
+            self.galleries_action,
+            self.viper_action,
+            self.credentials_action,
+            *self.view_actions,
+        ):
             action.setEnabled(not busy)
         self.schedule_action.setEnabled(not busy and bool(self.window.uploads.texts))
 

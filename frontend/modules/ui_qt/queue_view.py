@@ -26,6 +26,8 @@ from modules.upload_queue import (
     terminal_state,
 )
 
+from .queue_actions import QueueActions
+
 
 @dataclass(eq=False)
 class QueueGroup:
@@ -45,6 +47,10 @@ class QueueGroup:
     def auto_select_covers(self, count: int):
         if not self.cover_selection_manual:
             self.cover_files = set(self.files[: max(0, count)])
+
+    @property
+    def pending(self):
+        return self.batch.pending_count == len(self.files)
 
 
 @dataclass
@@ -72,8 +78,7 @@ class _QueueModel(QAbstractItemModel):
         self.heading = parent.font()
         self.heading.setBold(True)
         self.rows: dict[str, _Row] = {}
-        self.drag_token = None
-        self.dragged = []
+        self.cancel_drag()
 
     def columnCount(self, parent=QModelIndex()):
         return len(self.headers)
@@ -110,16 +115,15 @@ class _QueueModel(QAbstractItemModel):
 
     def flags(self, index):
         if not index.isValid():
-            return Qt.NoItemFlags
+            return Qt.NoItemFlags if self.busy else Qt.ItemIsDropEnabled
         flags = Qt.ItemIsEnabled | Qt.ItemIsSelectable
         if self.busy:
             return flags
         if not index.internalId():
-            return flags | Qt.ItemIsDropEnabled
-        if (
-            self.groups[self.positions[index.internalId()]].batch[self.path(index)].state
-            == "pending"
-        ):
+            if self.groups[index.row()].pending:
+                flags |= Qt.ItemIsDragEnabled | Qt.ItemIsDropEnabled
+            return flags
+        if self.groups[self.positions[index.internalId()]].pending:
             flags |= Qt.ItemIsDragEnabled
         return flags
 
@@ -129,10 +133,18 @@ class _QueueModel(QAbstractItemModel):
     def mimeTypes(self):
         return [self.drag_type]
 
+    def cancel_drag(self):
+        self.drag_token = None
+        self.dragged = []
+        self.dragged_groups = []
+
     def mimeData(self, indexes):
         # Keep paths inside the app. External drags cannot mutate the queue.
+        self.cancel_drag()
         self.drag_token = uuid4().bytes
         self.dragged = self.ordered_paths(indexes)
+        if not self.dragged:
+            self.dragged_groups = [self.groups[n] for n in sorted({i.row() for i in indexes})]
         mime = QMimeData()
         mime.setData(self.drag_type, self.drag_token)
         return mime
@@ -141,48 +153,110 @@ class _QueueModel(QAbstractItemModel):
         if (
             self.busy
             or action != Qt.MoveAction
-            or not parent.isValid()
-            or parent.internalId()
-            or not self.dragged
             or self.drag_token != bytes(mime.data(self.drag_type))
         ):
+            return False
+        if self.dragged_groups:
+            if not all(group.pending for group in self.dragged_groups):
+                return False
+            if not parent.isValid():
+                return -1 <= row <= len(self.groups)
+            return (
+                not parent.internalId()
+                and row == -1
+                and self.groups[parent.row()] not in self.dragged_groups
+            )
+        if not self.dragged or not parent.isValid() or parent.internalId():
             return False
         if not -1 <= row <= len(self.groups[parent.row()].files):
             return False
         affected = {self.rows[p].group for p in self.dragged} | {parent.row()}
-        return all(
-            self.groups[i].batch.pending_count == len(self.groups[i].files) for i in affected
-        )
+        return all(self.groups[i].pending for i in affected)
 
     def dropMimeData(self, mime, action, row, column, parent):
         if not self.canDropMimeData(mime, action, row, column, parent):
             return False
-        paths, self.dragged = self.dragged, []
+        paths, groups = self.dragged, self.dragged_groups
+        self.cancel_drag()
+        if groups:
+            moving = set(groups)
+            if parent.isValid():
+                # Dropping on a heading moves past it in the drag direction.
+                row = parent.row() + int(self.positions[id(groups[0])] < parent.row())
+            elif row == -1:
+                row = len(self.groups)
+            row -= sum(group in moving for group in self.groups[:row])
+            order = [group for group in self.groups if group not in moving]
+            order[row:row] = groups
+            return self.reorder_groups(order)
+
         target = self.groups[parent.row()]
         moving = set(paths)
         if row == -1:
             row = len(target.files)
         row -= sum(p in moving for p in target.files[:row])
 
+        affected = {self.rows[p].group for p in paths} | {parent.row()}
+        orders = {
+            self.groups[n]: [p for p in self.groups[n].files if p not in moving] for n in affected
+        }
+        orders[target][row:row] = paths
+        return self.reorder_files(orders)
+
+    def reorder_groups(self, order):
+        if (
+            self.busy
+            or order == self.groups
+            or len(order) != len(self.groups)
+            or set(order) != set(self.groups)
+        ):
+            return False
+        self.cancel_drag()
+        self.layoutAboutToBeChanged.emit()
+        old = [i for i in self.persistentIndexList() if not i.internalId()]
+        tracked = [(self.groups[i.row()], i.column()) for i in old]
+        self.groups[:] = order
+        for number, group in enumerate(order):
+            self.positions[id(group)] = number
+            for path in group.files:
+                self.rows[path].group = number
+        # Children keep their parent identity. Only heading indexes change.
+        self.changePersistentIndexList(
+            old, [self.index(self.positions[id(group)], column) for group, column in tracked]
+        )
+        self.layoutChanged.emit()
+        self.files_moved.emit()
+        return True
+
+    def reorder_files(self, orders):
+        if self.busy or any(not g.pending or id(g) not in self.positions for g in orders):
+            return False
+        if all(group.files == files for group, files in orders.items()):
+            return False
+        # Reject stale or incomplete sorts before touching live rows.
+        expected = {path for group in orders for path in group.files}
+        if sum(map(len, orders.values())) != len(expected) or expected != {
+            path for files in orders.values() for path in files
+        }:
+            return False
+        self.cancel_drag()
         # A multi-selection can span several parents. Keep current and selected
         # indexes attached to their file as we change both parent and row.
         self.layoutAboutToBeChanged.emit()
         old = [i for i in self.persistentIndexList() if i.internalId()]
         tracked = [(self.rows[self.path(i)], i.column()) for i in old]
-        affected = {self.rows[p].group for p in paths} | {parent.row()}
-        for number in affected:
-            group = self.groups[number]
-            group.files = [p for p in group.files if p not in moving]
-        for path in paths:
-            source = self.groups[self.rows[path].group]
-            if source is not target:
-                if path in source.cover_files:
-                    source.cover_files.remove(path)
-                    target.cover_files.add(path)
-                    target.cover_selection_manual = True
-                source.batch.remove(path)
-                target.batch.add(path)
-        target.files[row:row] = paths
+        affected = [self.positions[id(group)] for group in orders]
+        for target, files in orders.items():
+            target.files[:] = files
+            for path in files:
+                source = self.groups[self.rows[path].group]
+                if source is not target:
+                    if path in source.cover_files:
+                        source.cover_files.remove(path)
+                        target.cover_files.add(path)
+                        target.cover_selection_manual = True
+                    source.batch.remove(path)
+                    target.batch.add(path)
         for number in affected:
             group = self.groups[number]
             group.batch.reorder(group.files)
@@ -395,7 +469,7 @@ class _QueueModel(QAbstractItemModel):
         ]
         if any(self.groups[self.rows[p].group].batch[p].state in IN_FLIGHT for p in removed):
             return []
-        self.dragged.clear()
+        self.cancel_drag()
         for n in sorted(groups, reverse=True):
             if not files or len(files[n]) == len(self.groups[n].files):
                 self._remove_group(n)
@@ -455,6 +529,10 @@ class _QueueDelegate(QStyledItemDelegate):
 class QueueView(QTreeView):
     files_dropped = Signal(list)
     queue_changed = Signal()
+    retry_requested = Signal(list)
+    remove_requested = Signal()
+    options_requested = Signal()
+    activity = Signal(str)
 
     def __init__(self, parent=None):
         super().__init__(parent)
@@ -475,6 +553,10 @@ class QueueView(QTreeView):
         self.setColumnWidth(1, 170)
         self.setColumnWidth(2, 220)
         self._compact = False
+        self.commands = QueueActions(self)
+
+    def contextMenuEvent(self, event):
+        self.commands.show_menu(event)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -560,7 +642,8 @@ class QueueView(QTreeView):
 
     def set_busy(self, busy: bool):
         self.queue.busy = busy
-        self.queue.dragged.clear()
+        self.queue.cancel_drag()
+        self.commands.cancel_sort()
         self.setDragEnabled(not busy)
         self.setAcceptDrops(not busy)
 
@@ -622,7 +705,7 @@ class QueueView(QTreeView):
 
     def clear_queue(self):
         self.queue.beginResetModel()
-        self.queue.dragged.clear()
+        self.queue.cancel_drag()
         self.queue.groups.clear()
         self.queue.positions.clear()
         self.queue.rows.clear()

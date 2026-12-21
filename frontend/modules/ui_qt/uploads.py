@@ -4,12 +4,13 @@
 """Qt session coordinator. The service plugins and Go process own all host I/O."""
 
 import os
+import time
 from datetime import datetime
 from threading import Event
 
 from PySide6.QtCore import QObject, QThreadPool, Qt, Signal
 
-from modules import config, file_handler, queue_inputs
+from modules import config, file_handler
 from modules.group_output import ordered_group_files, render_output, write_new_text_file
 from modules.output_files import OutputSave, failure_report
 from modules.sidecar import SidecarBridge
@@ -19,6 +20,7 @@ from modules.upload_plan import gallery_config
 from modules.upload_results import collect_secrets, redact_secrets
 
 from .bridge import UploadInbox
+from .progress import RunProgress
 
 
 class UploadSession(QObject):
@@ -41,6 +43,7 @@ class UploadSession(QObject):
         self.cancel = Event()
         self.manager = None
         self.phase = ""
+        self.run = None
         self.files = []
         self.texts = []
         self.unsaved = []
@@ -60,33 +63,21 @@ class UploadSession(QObject):
             return bool(self.posts and self.posts.ready and not self.posts.cancel.is_set())
         return self.phase in {"Uploading", "Posting"}
 
-    def start(self, settings, plugin, credentials, directory, *, retry=False, confirm=None):
-        if self.busy:
+    def check_engine(self, settings):
+        """Start the local engine only. Never dispatch work during a manual check."""
+        SidecarBridge.set_worker_count(
+            settings.get("global_worker_count", config.DEFAULT_WORKER_COUNT)
+        )
+        if self.manager is None:
+            self.manager = UploadManager(self.inbox, self.inbox.next_generation(), self.cancel)
+        engine = self.manager.bridge
+        if not engine.is_process_alive() and not engine._start_process():
+            raise ValueError("The Go upload engine is unavailable. Build the uploader first.")
+
+    def start(self, settings, plugin, credentials, directory, checks, *, confirm=None):
+        if self.busy or checks.issues or not checks.jobs:
             return
-        from .galleries import check_gallery_assignments
-
-        jobs = {}
-        for group in self.view.groups:
-            batch = group.batch
-            paths = [p for p in group.files if batch[p].unsuccessful] if retry else batch.pending()
-            if paths:
-                if (
-                    retry
-                    and getattr(group, "upload_service", settings["service"]) != settings["service"]
-                ):
-                    self.activity.emit(f"Select {group.upload_service} to retry {group.title}.")
-                    continue
-                jobs[group] = paths
-
-        if not jobs:
-            raise ValueError("No matching files to upload.")
-        check_gallery_assignments(jobs, settings)
-        errors, _ = queue_inputs.check_upload_files(plugin, jobs)
-        if errors:
-            raise ValueError("\n".join(errors[:5]))
-        for folder in (directory, self.history_dir):
-            queue_inputs.assert_folder_writable(folder)
-
+        jobs = checks.jobs
         posting = [g for g in jobs if g.selected_thread]
         posts = None
         if posting:
@@ -97,14 +88,8 @@ class UploadSession(QObject):
                 self.activity.emit("Upload and posting cancelled.")
                 return
 
-        SidecarBridge.set_worker_count(settings.get("global_worker_count", 8))
+        self.check_engine(settings)
         results = self.inbox.next_generation()
-        if self.manager is None:
-            self.manager = UploadManager(self.inbox, results, self.cancel)
-        engine = self.manager.bridge
-        if not engine.is_process_alive() and not engine._start_process():
-            raise ValueError("The Go upload engine is unavailable. Build the uploader first.")
-
         paths = [p for files in jobs.values() for p in files]
         self.cancel.clear()
         self.phase = "Uploading"
@@ -131,6 +116,7 @@ class UploadSession(QObject):
                 self.changed.emit()
             raise ValueError(redact_secrets(str(exc), collect_secrets(credentials))) from None
 
+        self.run = RunProgress(plugin.name, len(paths))
         self.settings = settings.copy()
         self.posts = posts
         self.directory = str(directory)
@@ -188,6 +174,7 @@ class UploadSession(QObject):
                     rows.append((kind, path, value))
 
         self.view.apply_events(rows)
+        self.run.observe(rows, self.owners)
         for key, group in list(self.running.items()):
             if group.batch.progress.ready:
                 del self.running[key]
@@ -270,7 +257,9 @@ class UploadSession(QObject):
             self.activity.emit(f"Saved {kind} · {os.path.basename(record.path)}")
 
         try:
-            save.write_remaining(write_new_text_file, saved)
+            linked = save.write_remaining(write_new_text_file, saved)
+            if linked and save.run_files is self.files and self.run:
+                self.run.links.append(linked)
         except (OSError, UnicodeError) as exc:
             self.activity.emit(f"Could not save {save.part} for {save.group.title}. {exc}")
         else:
@@ -301,14 +290,18 @@ class UploadSession(QObject):
     def _finish(self, generation, messages):
         if generation != self.inbox.generation:
             return
-        for message, _ in messages:
+        for message, level in messages:
             self.activity.emit(message)
+            if level == "error":
+                self.run.notes.append(message)
         posts = self.posts
         if posts and posts.ready and any(level == "error" for _, level in messages):
-            self.activity.emit(
+            warning = (
                 "Gallery finalization failed. No ViperGirls posts were sent. "
                 "Check the galleries before posting the saved output."
             )
+            self.activity.emit(warning)
+            self.run.notes.append(warning)
             posts.cancel.set()
         if posts and posts.ready and not posts.cancel.is_set():
             self.phase = "Posting"
@@ -330,7 +323,9 @@ class UploadSession(QObject):
         if generation != self.inbox.generation:
             return
         self.posts = None
+        self.run.elapsed = time.monotonic() - self.run.started
         if message:
+            self.run.notes.append(message)
             self.activity.emit(message)
         self.owners.clear()
         self.phase = ""
@@ -367,6 +362,7 @@ class UploadSession(QObject):
     def clear(self):
         self._retire()
         self.running.clear()
+        self.run = None
         self.owners = {}
         self.phase = ""
         self.files = []
