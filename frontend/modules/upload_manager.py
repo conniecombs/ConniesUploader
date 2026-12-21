@@ -138,6 +138,7 @@ class UploadManager:
     ) -> None:
         self.progress_queue = progress_queue
         self.result_queue = result_queue
+        self._ui_generation: int | None = None
         self.cancel_event = cancel_event
         self.bridge = SidecarBridge.get()
         self.plugin_manager = PluginManager()
@@ -216,6 +217,13 @@ class UploadManager:
         self._deliver(ended)
         return True
 
+    def _status(self, file_path: str | None, status: str) -> tuple:
+        """Keep queued statuses tied to the rows present when they were collected."""
+        item = ("status", file_path, status)
+        if getattr(self, "_ui_generation", None) is None:
+            return item  # non-UI consumers use the three-field protocol
+        return (*item, self._ui_generation)
+
     def _end_job(self, job_id: str, status_text: str) -> List[Tuple[queue.Queue, Any]]:
         """End every unfinished file of a job the sidecar will no longer report on.
 
@@ -233,11 +241,11 @@ class UploadManager:
         for file_path in files:
             if file_path in self._awaiting_done:
                 self._awaiting_done.discard(file_path)
-                items.append((self.progress_queue, ("status", file_path, "Done")))
+                items.append((self.progress_queue, self._status(file_path, "Done")))
             elif file_path in self.active_files:
                 self.active_files.discard(file_path)
                 items.append((self.result_queue, (file_path, "", "")))
-                items.append((self.progress_queue, ("status", file_path, status_text)))
+                items.append((self.progress_queue, self._status(file_path, status_text)))
                 ended.append(file_path)
         # A raw job's files whose raw result arrived are left to their parser.
         self._session_sidecar_job_done(job_id, ended)
@@ -274,8 +282,10 @@ class UploadManager:
         """Ask the sidecar to abort every queued and in-flight job of this batch."""
         # The batch's own token stops its dispatch even after start_upload
         # clears the shared cancel_event for the next batch.
-        self._batch_cancel.set()
-        batch_id = self.current_batch_id
+        with self._jobs_lock:
+            token = self._batch_cancel
+            token.set()
+            batch_id = self.current_batch_id
         if not batch_id:
             return
         logger.info(f"Cancelling sidecar batch {batch_id}")
@@ -286,16 +296,18 @@ class UploadManager:
         # bounded queues these statuses go to.
         logger.warning(f"Sidecar unreachable; cancelling batch {batch_id} locally")
         threading.Thread(
-            target=self._end_all_jobs,
-            args=("Cancelled",),
+            target=self._cancel_unreachable_batch,
+            args=(batch_id, token),
             name="UploadManagerCancel",
             daemon=True,
         ).start()
 
-    def _end_all_jobs(self, status_text: str) -> None:
-        """End every job; the sidecar is gone or unreachable, and so are its sessions."""
+    def _cancel_unreachable_batch(self, batch_id: str, token: threading.Event) -> None:
+        """A delayed Stop after Clear List must leave the next batch alone."""
         with self._jobs_lock:
-            ended = self._end_all_jobs_locked(status_text)
+            if batch_id != self.current_batch_id or self._token_superseded(token):
+                return
+            ended = self._end_all_jobs_locked("Cancelled")
         self._deliver(ended)
 
     def _end_all_jobs_locked(self, status_text: str) -> List[Tuple[queue.Queue, Any]]:
@@ -307,7 +319,13 @@ class UploadManager:
         return ended
 
     def start_batch(
-        self, pending_by_group: Dict[Any, List[str]], cfg: Dict[str, Any], creds: Dict[str, str]
+        self,
+        pending_by_group: Dict[Any, List[str]],
+        cfg: Dict[str, Any],
+        creds: Dict[str, str],
+        *,
+        result_queue: queue.Queue | None = None,
+        ui_generation: int | None = None,
     ) -> str:
         """Submit a batch of groups to the persistent Go sidecar.
 
@@ -324,12 +342,17 @@ class UploadManager:
                 # its files can go out under this batch's id.
                 self._batch_cancel.set()
                 logger.warning("Previous upload dispatch still running; the new batch waits for it")
-                self._reset_jobs(None)
             else:
                 previous = None
-                self._reset_jobs(batch_id)
             batch_cancel = threading.Event()
-            self._batch_cancel = batch_cancel
+            with self._jobs_lock:
+                self._batch_cancel = batch_cancel
+                # Switch the UI destinations atomically with the job registry.
+                # A worker ending old jobs must never capture the new result queue.
+                if result_queue is not None:
+                    self.result_queue = result_queue
+                self._ui_generation = ui_generation
+                self._reset_jobs(None if previous is not None else batch_id)
 
             if not self._listener_registered:
                 self.bridge.add_listener(self.event_queue)
@@ -358,6 +381,7 @@ class UploadManager:
         With ``batch_id``, that batch also becomes the current one.
         """
         with self._jobs_lock:
+            self.active_files.clear()
             self._job_files = {}
             self._job_generation = {}
             self._awaiting_done = set()
@@ -390,7 +414,7 @@ class UploadManager:
         """Give files that never reached the sidecar a terminal Cancelled state."""
         for file_path in files:
             self.result_queue.put((file_path, "", ""))
-            self.progress_queue.put(("status", file_path, "Cancelled"))
+            self.progress_queue.put(self._status(file_path, "Cancelled"))
 
     def _dispatch_jobs(
         self,
@@ -451,7 +475,7 @@ class UploadManager:
                         temp_cfg = cfg.copy()
                         if service_id == "imx.to" and cfg.get("auto_gallery") and files:
                             self.progress_queue.put(
-                                ("status", files[0], "Creating IMX gallery with first image...")
+                                self._status(files[0], "Creating IMX gallery with first image...")
                             )
                         plugin.prepare_group(group_obj, temp_cfg, context, creds)
                         if superseded():
@@ -470,7 +494,7 @@ class UploadManager:
                                 )
                             )
                             # Preparation uploads bypass the sidecar's terminal status event.
-                            self.progress_queue.put(("status", file_path, "Done"))
+                            self.progress_queue.put(self._status(file_path, "Done"))
                         if service_id == "imx.to" and getattr(group_obj, "gallery_id", ""):
                             self._remember_imx_gallery_use(
                                 group_obj,
@@ -487,8 +511,9 @@ class UploadManager:
                                 f"Registered gallery for finalization: {gal_data.get('gallery_hash')}"
                             )
                     except Exception as exc:
-                        logger.error(f"Failed to prepare group {group_obj.title}: {exc}")
-                        failed_groups[group_obj] = str(exc)
+                        reason = redact_secrets(str(exc), collect_secrets(creds))
+                        logger.error(f"Failed to prepare group {group_obj.title}: {reason}")
+                        failed_groups[group_obj] = reason
 
             logger.info("--- Starting Phase 2: Upload Dispatch ---")
 
@@ -506,7 +531,7 @@ class UploadManager:
                     err_msg = f"error: preparation failed - {failed_groups[group_obj]}"
                     for file_path in files:
                         self.result_queue.put((file_path, "", ""))
-                        self.progress_queue.put(("status", file_path, err_msg))
+                        self.progress_queue.put(self._status(file_path, err_msg))
                     continue
 
                 group_cfg = cfg.copy()
@@ -779,16 +804,17 @@ class UploadManager:
                             self.active_files.discard(file_path)
                             self.result_queue.put((file_path, "", ""))
                             self.progress_queue.put(
-                                ("status", file_path, "error: sidecar unavailable")
+                                self._status(file_path, "error: sidecar unavailable")
                             )
                     return
 
             except Exception as exc:
-                logger.error(f"Failed to build HTTP request spec for {service_id}: {exc}")
+                reason = redact_secrets(str(exc), collect_secrets(creds))
+                logger.error(f"Failed to build HTTP request spec for {service_id}: {reason}")
                 for file_path in file_list:
                     self.result_queue.put((file_path, "", ""))
                     self.progress_queue.put(
-                        ("status", file_path, "error: plugin configuration failed")
+                        self._status(file_path, "error: plugin configuration failed")
                     )
                 return
 
@@ -798,7 +824,7 @@ class UploadManager:
         )
         for file_path in file_list:
             self.result_queue.put((file_path, "", ""))
-            self.progress_queue.put(("status", file_path, "error: plugin missing http_spec"))
+            self.progress_queue.put(self._status(file_path, "error: plugin missing http_spec"))
 
     # --- Python upload path ------------------------------------------------------------
     #
@@ -828,7 +854,7 @@ class UploadManager:
         items: List[Tuple[queue.Queue, Any]] = []
         for file_path in files:
             items.append((self.result_queue, (file_path, "", "")))
-            items.append((self.progress_queue, ("status", file_path, status_text)))
+            items.append((self.progress_queue, self._status(file_path, status_text)))
         self._deliver(items)
 
     def _current_token(self) -> threading.Event:
@@ -892,8 +918,9 @@ class UploadManager:
         except TransportSessionError as exc:
             if stop_if_cancelled():
                 return
-            logger.error(f"{service_id}: {exc}")
-            self._finish_files(file_list, f"error: {exc}")
+            reason = redact_secrets(str(exc), secrets)
+            logger.error(f"{service_id}: {reason}")
+            self._finish_files(file_list, f"error: {reason}")
             return
         if stop_if_cancelled(session):
             return
@@ -915,9 +942,9 @@ class UploadManager:
         except Exception as exc:
             if stop_if_cancelled(session):
                 return
-            logger.error(f"{service_id}: upload session setup failed: {exc}")
+            reason = redact_secrets(f"upload session setup failed: {exc}", collect_secrets(creds))
+            logger.error(f"{service_id}: {reason}")
             self._close_session(session)
-            reason = redact_secrets(f"upload session setup failed: {exc}", secrets)
             self._finish_files(file_list, f"error: {reason}")
             return
         if stop_if_cancelled(session):
@@ -930,8 +957,9 @@ class UploadManager:
                 request = plugin.build_raw_upload_request(file_path, cfg, session_values, creds)
                 requests[file_path] = self._raw_request_payload(request)
             except Exception as exc:
-                logger.error(f"{service_id}: could not build the upload of {file_path}: {exc}")
-                self._finish_files([file_path], f"error: {redact_secrets(str(exc), secrets)}")
+                reason = redact_secrets(str(exc), collect_secrets(creds, session_values))
+                logger.error(f"{service_id}: could not build the upload of {file_path}: {reason}")
+                self._finish_files([file_path], f"error: {reason}")
         files = [file_path for file_path in file_list if file_path in requests]
         if not files:
             self._close_session(session)
@@ -941,7 +969,8 @@ class UploadManager:
             job_options = getattr(plugin, "upload_job_options", None)
             options = dict((job_options(cfg) if callable(job_options) else {}) or {})
         except Exception as exc:
-            logger.debug(f"{service_id}: upload_job_options failed: {exc}")
+            reason = redact_secrets(str(exc), collect_secrets(creds, session_values))
+            logger.debug(f"{service_id}: upload_job_options failed: {reason}")
             options = {}
         job = _SessionJob(
             plugin=plugin,
@@ -1080,8 +1109,8 @@ class UploadManager:
             self._session_jobs.pop(job_id, None)
             job.sidecar_jobs.discard(job_id)
             self._mark_session_dead(job, status_text)
-            for fp in files:
-                self.active_files.discard(fp)
+            if owned:
+                self.active_files.difference_update(files)
         if owned:
             self._finish_files(files, status_text)
         self._advance_session_job(job)
@@ -1150,7 +1179,8 @@ class UploadManager:
                         f"{type(result).__name__}, not an UploadResult"
                     )
             except Exception as exc:
-                logger.exception(f"{job.service}: parsing the upload of {file_path} failed")
+                # _report_parsed logs the redacted reason. Logging a traceback
+                # here would include the raw exception, even with diagnose=False.
                 result = UploadResult.failed(f"could not read the host's answer: {exc}")
             self._report_parsed_or_fail(job, file_path, result)
         finally:
@@ -1172,12 +1202,11 @@ class UploadManager:
             self._report_parsed(job, file_path, result)
             return
         except Exception as exc:
-            logger.exception(f"{job.service}: reporting the upload of {file_path} failed")
             reason = f"could not read the host's answer: {exc}"
         try:
             self._report_parsed(job, file_path, UploadResult.failed(reason))
         except Exception:
-            logger.exception(f"{job.service}: could not report the failure of {file_path}")
+            logger.error(f"{job.service}: could not report the failure of {file_path}")
             if not self._token_superseded(job.cancel):
                 self._finish_files([file_path], "error: could not read the host's answer")
 
@@ -1192,15 +1221,15 @@ class UploadManager:
                 items.append((self.progress_queue, ("gallery_url", file_path, gallery_url)))
             thumb = self._canonicalize_imx_thumbnail_url(result.thumb)
             items.append((self.result_queue, (file_path, result.url, thumb)))
-            items.append((self.progress_queue, ("status", file_path, "Done")))
+            items.append((self.progress_queue, self._status(file_path, "Done")))
         elif self._token_cancelled(job.cancel):
             items.append((self.result_queue, (file_path, "", "")))
-            items.append((self.progress_queue, ("status", file_path, "Cancelled")))
+            items.append((self.progress_queue, self._status(file_path, "Cancelled")))
         else:
             reason = redact_secrets(result.failure_reason, job.state.secrets)
             logger.warning(f"{job.service}: {os.path.basename(file_path)} failed: {reason}")
             items.append((self.result_queue, (file_path, "", "")))
-            items.append((self.progress_queue, ("status", file_path, f"error: {reason}")))
+            items.append((self.progress_queue, self._status(file_path, f"error: {reason}")))
         self._deliver(items)
 
     @staticmethod
@@ -1312,7 +1341,7 @@ class UploadManager:
                 continue
             self.active_files.discard(file_path)
             self.result_queue.put((file_path, "", ""))
-            self.progress_queue.put(("status", file_path, f"error: {reason}"))
+            self.progress_queue.put(self._status(file_path, f"error: {reason}"))
 
     def _handle_process_crash(self, data: Dict[str, Any]) -> None:
         """End the jobs that died with a sidecar process.
@@ -1401,7 +1430,7 @@ class UploadManager:
             self._awaiting_done.discard(fp)
 
         if evt == "status":
-            self.progress_queue.put(("status", fp, data.get("status")))
+            self.progress_queue.put(self._status(fp, data.get("status")))
 
         elif evt == "progress":
             self.progress_queue.put(("prog", fp, data.get("data", data)))
@@ -1439,7 +1468,7 @@ class UploadManager:
                 msg = redact_secrets(str(msg or ""), session_job.state.secrets)
             logger.error(f"SIDECAR ERROR: {msg}")
             if fp:
-                self.progress_queue.put(("status", fp, f"error: {msg}"))
+                self.progress_queue.put(self._status(fp, f"error: {msg}"))
             elif job_id and session_job is not None:
                 # The sidecar rejected the whole raw job (an invalid job or a
                 # recovered panic) and sends no batch_complete after it.

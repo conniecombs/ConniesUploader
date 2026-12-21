@@ -15,6 +15,7 @@ import threading
 import time
 
 import pytest
+from loguru import logger
 
 from modules import upload_manager
 from modules.plugins.base import ImageHostPlugin, uses_python_upload_parsing
@@ -464,7 +465,22 @@ def test_a_thumbnail_link_that_cannot_be_read_fails_the_file_instead_of_leaving_
     assert env.um._open_session_jobs == []
 
 
-def test_a_failure_while_reporting_a_parsed_file_still_ends_it(env, monkeypatch):
+@pytest.fixture
+def redacted_logs():
+    """Check the production log sink as well as the user-facing error."""
+    lines = []
+    sink = logger.add(lambda message: lines.append(str(message)), level="DEBUG", diagnose=False)
+    try:
+        yield lines
+    finally:
+        logger.remove(sink)
+    logged = "".join(lines)
+    assert "[redacted]" in logged
+    for value in (*CREDS.values(), "sess-value-123"):
+        assert value not in logged
+
+
+def test_a_failure_while_reporting_a_parsed_file_still_ends_it(env, monkeypatch, redacted_logs):
     def broken(thumb):
         raise RuntimeError(f"cannot report {thumb} for key-secret-99")
 
@@ -496,7 +512,7 @@ def test_stop_before_the_session_opens_cancels_the_group(env):
     assert status_of(env, "/a.jpg") == ["Cancelled"]
 
 
-def test_login_failure_fails_the_group_and_closes_the_session(env):
+def test_login_failure_fails_the_group_and_closes_the_session(env, redacted_logs):
     env.plugin.open_error = RuntimeError("login refused for key-secret-99")
     env.um._send_job(["/a.jpg", "/b.jpg"], CFG, CREDS)
     drain(env)
@@ -508,7 +524,7 @@ def test_login_failure_fails_the_group_and_closes_the_session(env):
     assert [c["session_id"] for c in env.bridge.closes()] == ["s-1"]
 
 
-def test_a_file_whose_request_cannot_be_built_fails_alone(env):
+def test_a_file_whose_request_cannot_be_built_fails_alone(env, redacted_logs):
     # The plugin is given each file under its normalized path.
     failing = os.path.normpath("/b.jpg")
     env.plugin.build_error_for = {failing}
@@ -517,6 +533,19 @@ def test_a_file_whose_request_cannot_be_built_fails_alone(env):
     [job] = env.bridge.jobs()
     assert job["files"] == [os.path.normpath("/a.jpg")]
     assert status_of(env, "/b.jpg") == [f"error: cannot upload {failing} with key [redacted]"]
+
+
+def test_parser_traceback_cannot_leak_credentials_or_session_values(env, redacted_logs):
+    def parse(fp, response):
+        raise ValueError("bad key-secret-99 for sess-value-123")
+
+    env.plugin.parse = parse
+    env.um._send_job(["a.jpg"], CFG, CREDS)
+    finish_raw(env, env.bridge.jobs()[0], ["a.jpg"])
+    wait_for(env, lambda: len(env.bridge.closes()) == 1)
+    assert status_of(env, "a.jpg")[-1] == (
+        "error: could not read the host's answer: bad [redacted] for [redacted]"
+    )
 
 
 def test_sidecar_failures_still_end_files(env):

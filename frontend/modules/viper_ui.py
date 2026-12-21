@@ -38,6 +38,7 @@ class ViperToolsWindow(ctk.CTkToplevel):
         self.callback = callback
         self.saved_threads = viper_storage.load_saved_threads()
         self.editing_name: Optional[str] = None
+        self._editing_record: Optional[Dict[str, object]] = None
         self.search_var = ctk.StringVar(value="")
         self.sort_var = ctk.StringVar(value="Name")
         self.selected_targets: Dict[str, Any] = {}
@@ -533,8 +534,12 @@ class ViperToolsWindow(ctk.CTkToplevel):
         tags = self.ent_tags.get().strip()
         notes = self.ent_notes.get().strip()
         old_name = self.editing_name
-        existing = self.saved_threads.get(old_name or fallback_name, {})
-        existing_names = list(self.saved_threads.keys())
+        snapshot = dict(self.saved_threads)
+        if old_name and self._editing_record is not None:
+            # Filtering the list reloads it, but the form still shows the original record.
+            snapshot[old_name] = self._editing_record
+        existing = snapshot.get(old_name or fallback_name, {})
+        existing_names = list(snapshot)
 
         def _work():
             try:
@@ -555,12 +560,17 @@ class ViperToolsWindow(ctk.CTkToplevel):
                 messagebox.showerror("Invalid Target", str(result))
                 return
             name, record, fetched_title = result
-            self._apply_saved_target(name, record, fetched_title, old_name)
+            self._apply_saved_target(name, record, fetched_title, old_name, snapshot)
 
         self._run_in_background(_work, _done)
 
     def _apply_saved_target(
-        self, name: str, record: Dict[str, object], fetched_title: str, old_name: Optional[str]
+        self,
+        name: str,
+        record: Dict[str, object],
+        fetched_title: str,
+        old_name: Optional[str],
+        snapshot: Optional[Dict[str, Dict[str, object]]] = None,
     ) -> None:
         if not fetched_title:
             logger.warning(
@@ -579,14 +589,16 @@ class ViperToolsWindow(ctk.CTkToplevel):
         ):
             return
 
-        updated = dict(self.saved_threads)
+        if snapshot is None:
+            snapshot = self.saved_threads
+        updated = dict(snapshot)
         if old_name and old_name != name:
             updated.pop(old_name, None)
         updated[name] = record
 
         try:
-            viper_storage.save_saved_threads(updated)
-        except OSError as exc:
+            updated = viper_storage.merge_saved_threads(snapshot, updated)
+        except (OSError, viper_storage.ThreadTargetError) as exc:
             messagebox.showerror("Save Failed", f"Failed to save posting targets:\n{exc}")
             return
 
@@ -653,14 +665,21 @@ class ViperToolsWindow(ctk.CTkToplevel):
             updated, renamed, failed, current_editing, expanded = result
             if renamed:
                 try:
-                    viper_storage.save_saved_threads(updated)
-                except OSError as exc:
+                    merged = viper_storage.merge_saved_threads(snapshot, updated)
+                except (OSError, viper_storage.ThreadTargetError) as exc:
                     messagebox.showerror(
                         "Refresh Names Failed", f"Failed to save refreshed targets:\n{exc}"
                     )
                     return
-                self.saved_threads = updated
-                self.editing_name = current_editing
+                self.saved_threads = merged
+                if (
+                    editing_name
+                    and current_editing
+                    and self.editing_name == editing_name
+                    and snapshot.get(editing_name) == self._editing_record
+                ):
+                    self.editing_name = current_editing
+                    self._editing_record = updated.get(current_editing)
                 self.expanded_targets = expanded
                 self.refresh_list()
                 self._notify_changed()
@@ -687,6 +706,7 @@ class ViperToolsWindow(ctk.CTkToplevel):
         if not data:
             return
         self.editing_name = name
+        self._editing_record = data
         self.form_title_label.configure(text="Edit Posting Target")
         self.save_button.configure(text="Update Target")
         self.cancel_edit_button.configure(state="normal")
@@ -701,6 +721,7 @@ class ViperToolsWindow(ctk.CTkToplevel):
 
     def cancel_edit(self, clear_fields: bool = True) -> None:
         self.editing_name = None
+        self._editing_record = None
         self.form_title_label.configure(text="Add Posting Target")
         self.save_button.configure(text="Save Target")
         self.cancel_edit_button.configure(state="disabled")
@@ -732,16 +753,17 @@ class ViperToolsWindow(ctk.CTkToplevel):
         messagebox.showinfo("Target Valid", f"'{name}' resolves to thread ID {thread_id}.")
 
     def delete_thread(self, name: str) -> None:
-        if name not in self.saved_threads:
+        snapshot = self.saved_threads
+        if name not in snapshot:
             return
         if not messagebox.askyesno("Delete Target", f"Delete '{name}'?"):
             return
 
-        updated = dict(self.saved_threads)
+        updated = dict(snapshot)
         updated.pop(name, None)
         try:
-            viper_storage.save_saved_threads(updated)
-        except OSError as exc:
+            updated = viper_storage.merge_saved_threads(snapshot, updated)
+        except (OSError, viper_storage.ThreadTargetError) as exc:
             messagebox.showerror("Delete Failed", f"Failed to save posting targets:\n{exc}")
             return
 
@@ -752,6 +774,7 @@ class ViperToolsWindow(ctk.CTkToplevel):
         self._notify_changed()
 
     def bulk_delete_selected(self) -> None:
+        snapshot = self.saved_threads
         names = self._selected_target_names()
         if not names:
             messagebox.showwarning("Delete Selected", "Select one or more targets to delete.")
@@ -759,12 +782,12 @@ class ViperToolsWindow(ctk.CTkToplevel):
         if not messagebox.askyesno("Delete Selected", f"Delete {len(names)} selected target(s)?"):
             return
 
-        updated = dict(self.saved_threads)
+        updated = dict(snapshot)
         for name in names:
             updated.pop(name, None)
         try:
-            viper_storage.save_saved_threads(updated)
-        except OSError as exc:
+            updated = viper_storage.merge_saved_threads(snapshot, updated)
+        except (OSError, viper_storage.ThreadTargetError) as exc:
             messagebox.showerror("Delete Failed", f"Failed to save posting targets:\n{exc}")
             return
 
@@ -782,6 +805,7 @@ class ViperToolsWindow(ctk.CTkToplevel):
         if not filepath:
             return
 
+        snapshot = self.saved_threads
         overwrite = True
         duplicates = self._duplicate_names_in_import(filepath)
         if duplicates:
@@ -796,10 +820,10 @@ class ViperToolsWindow(ctk.CTkToplevel):
         try:
             merged, imported, skipped = viper_storage.import_saved_threads_file(
                 filepath,
-                existing=self.saved_threads,
+                existing=snapshot,
                 overwrite=overwrite,
             )
-            viper_storage.save_saved_threads(merged)
+            merged = viper_storage.merge_saved_threads(snapshot, merged)
         except Exception as exc:
             messagebox.showerror("Import Failed", f"Could not import targets:\n{exc}")
             return

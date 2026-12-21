@@ -202,6 +202,8 @@ class DiagnosticsMixin:
 
     def graceful_shutdown(self):
         """Perform graceful shutdown of all application components."""
+        if not self._confirm_discard_unsaved_output("Exit"):
+            return
         logger.info("Initiating graceful shutdown...")
 
         # Stop any in-progress uploads
@@ -236,7 +238,8 @@ class DiagnosticsMixin:
 
         # Stop RenameWorker
 
-        # Shutdown import executor
+        # Invalidate queued work so workers waiting for UI queue space can exit.
+        self._clear_import_work()
         if hasattr(self, "import_executor") and self.import_executor:
             logger.info("Shutting down import executor...")
             try:

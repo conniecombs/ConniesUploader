@@ -10,7 +10,7 @@ import io
 import os
 import re
 from pathlib import Path
-from typing import Iterable, List, Optional, Tuple, Union
+from typing import Iterable, List, Literal, Optional, Tuple, Union
 
 from PIL import Image
 from loguru import logger
@@ -21,6 +21,7 @@ from modules.sidecar import SidecarBridge
 
 VALID_EXTENSIONS = config.VALID_EXTENSIONS
 MAX_SCAN_FILES = getattr(config, "MAX_SCAN_FILES", 1000)
+FolderMode = Literal["single", "recursive", "immediate"]
 
 
 def validate_file_extension(file_path: str) -> bool:
@@ -182,7 +183,18 @@ def get_files_from_directory(
     validate_size: bool = True,
     rejected: Optional[List[Tuple[str, str]]] = None,
 ) -> List[str]:
-    """Recursively get all valid image files from a directory.
+    """Recursively get all valid image files from a directory as one batch."""
+    batches = get_folder_batches(directory, "single", validate_size, rejected)
+    return batches.get(Path(), [])
+
+
+def get_folder_batches(
+    directory: str,
+    mode: FolderMode,
+    validate_size: bool = True,
+    rejected: Optional[List[Tuple[str, str]]] = None,
+) -> dict[Path, List[str]]:
+    """Walk once, grouping by relative folder, first subfolder, or selected root.
 
     Symlinked directories are not followed to avoid recursive loops and escaping
     the selected tree. Symlinked files are resolved and must stay inside it.
@@ -191,16 +203,26 @@ def get_files_from_directory(
     is skipped, not fatal for the folder; ``(path, reason)`` is appended to
     ``rejected`` when a list is given.
     """
-    files: List[str] = []
+    batches: dict[Path, List[str]] = {}
+    over_limit = set()
     base_dir = Path(directory).resolve()
 
     if not base_dir.is_dir():
         logger.warning(f"Skipping non-directory path: {directory}")
-        return files
+        return batches
 
     try:
         for root, dirs, filenames in os.walk(base_dir, followlinks=False):
             dirs[:] = [d for d in dirs if not (Path(root) / d).is_symlink()]
+            relative = Path(root).relative_to(base_dir)
+            if mode == "recursive":
+                batch = relative
+            elif mode == "immediate" and relative.parts:
+                batch = Path(relative.parts[0])
+            else:
+                batch = Path()
+            if batch in over_limit:
+                continue
 
             for filename in filenames:
                 if not filename.lower().endswith(VALID_EXTENSIONS):
@@ -220,15 +242,21 @@ def get_files_from_directory(
                     continue
 
                 # Only files that would be queued count towards the limit.
+                files = batches.setdefault(batch, [])
                 if len(files) >= MAX_SCAN_FILES:
-                    raise InvalidFileException(
-                        f"Too many files found. Maximum allowed per batch is {MAX_SCAN_FILES}."
-                    )
+                    reason = f"Too many files found. Maximum allowed per batch is {MAX_SCAN_FILES}."
+                    if mode == "single" or rejected is None:
+                        raise InvalidFileException(reason)
+                    # Reject the entire oversized batch but keep independent siblings.
+                    rejected.append((str(base_dir / batch), reason))
+                    over_limit.add(batch)
+                    del batches[batch]
+                    break
                 files.append(os.path.abspath(str(resolved)))
     except OSError as exc:
         raise InvalidFileException(f"Error scanning directory '{directory}': {exc}") from exc
 
-    return files
+    return batches
 
 
 def generate_thumbnail(file_path: str) -> Optional[Image.Image]:

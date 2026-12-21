@@ -347,7 +347,9 @@ class ViperGirlsPostScheduler:
 
     def _fail_due_posts(self, due_posts: List[Dict[str, str]], error: str) -> None:
         for post in due_posts:
-            failed_post = set_scheduled_post_status(post["id"], "failed", error)
+            if self._stop_event.is_set():
+                break
+            failed_post = set_scheduled_post_status(post["id"], "failed", error, expected=post)
             if failed_post is not None:
                 self._emit(failed_post, "failed", error)
 
@@ -360,7 +362,7 @@ class ViperGirlsPostScheduler:
             and (scheduled_at := _parse_scheduled_time(post.get("scheduled_time", "")))
             and scheduled_at <= now_utc
         ]
-        if not due_posts:
+        if not due_posts or self._stop_event.is_set():
             return []
 
         credentials = self._credentials()
@@ -376,15 +378,26 @@ class ViperGirlsPostScheduler:
             return due_posts
 
         for post in due_posts:
-            try:
-                ok = api.post_reply(post["thread_id"], post["message"])
-                status = "posted" if ok else "failed"
-                error = "" if ok else "ViperGirls post failed."
-            except Exception as exc:
-                status = "failed"
-                error = str(exc)
-            # Update only this record so posts added or cancelled meanwhile survive.
-            updated_post = set_scheduled_post_status(post["id"], status, error)
+            # Keep posts cancellable until our turn to send. Claim under the
+            # storage lock, then release it before making the network request.
+            with session_lock():
+                if self._stop_event.is_set():
+                    break
+                # If the app exits before we learn the outcome, don't resend on restart.
+                claimed = set_scheduled_post_status(post["id"], "unconfirmed", expected=post)
+                if claimed is None:
+                    continue
+                if self._stop_event.is_set():
+                    set_scheduled_post_status(post["id"], "pending", expected=claimed)
+                    break
+                try:
+                    ok = api.post_reply(claimed["thread_id"], claimed["message"])
+                    status = "posted" if ok else "failed"
+                    error = "" if ok else "ViperGirls post failed."
+                except Exception as exc:
+                    status = "failed"
+                    error = str(exc)
+            updated_post = set_scheduled_post_status(post["id"], status, error, expected=claimed)
             if updated_post is not None:
                 self._emit(updated_post, status, error or "Post successful")
 

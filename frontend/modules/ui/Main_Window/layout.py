@@ -492,8 +492,9 @@ class LayoutMixin:
             self.queue_actions.pack_forget()
 
     def _refresh_queue_action_buttons(self, queue_is_empty: bool) -> None:
-        clear_state = "disabled" if queue_is_empty else "normal"
-        busy = bool(self.is_uploading or self._finalizing)
+        importing = self._import_in_progress()
+        clear_state = "disabled" if queue_is_empty and not importing else "normal"
+        busy = self._upload_in_progress() or importing
         retry_state = "disabled" if queue_is_empty or busy else "normal"
         if "btn_clear_list" in self.__dict__:
             self.btn_clear_list.configure(state=clear_state)
@@ -587,7 +588,7 @@ class LayoutMixin:
         return "break"
 
     def _refresh_queue_state(self) -> None:
-        if not hasattr(self, "lbl_file_summary"):
+        if "lbl_file_summary" not in self.__dict__:
             return
 
         with self.lock:
@@ -609,7 +610,6 @@ class LayoutMixin:
         queue_is_empty = file_count == 0 and group_count == 0
         self._set_empty_queue_visible(queue_is_empty)
         self._set_queue_actions_visible(True)
-        self._refresh_queue_action_buttons(queue_is_empty)
         self._refresh_selection_actions()
         self._refresh_start_button_state()
 
@@ -929,6 +929,13 @@ class LayoutMixin:
         )
 
         self.completion_actions = ctk.CTkFrame(self.completion_panel, fg_color="transparent")
+        self.btn_completion_retry_save = ctk.CTkButton(
+            self.completion_actions,
+            text="Retry Failed Saves",
+            command=self._retry_output_saves,
+            width=136,
+            height=28,
+        )
         self.btn_completion_open = ctk.CTkButton(
             self.completion_actions,
             text="Open Folder",
@@ -968,11 +975,12 @@ class LayoutMixin:
         if "completion_panel" in self.__dict__ and self.completion_panel.winfo_ismapped():
             self.completion_panel.pack_forget()
         for button_name in (
+            "btn_completion_retry_save",
             "btn_completion_open",
             "btn_completion_copy",
             "btn_completion_schedule",
         ):
-            button = getattr(self, button_name, None)
+            button = self.__dict__.get(button_name)
             if button and button.winfo_ismapped():
                 button.pack_forget()
         if "completion_actions" in self.__dict__ and self.completion_actions.winfo_ismapped():
@@ -984,9 +992,9 @@ class LayoutMixin:
             self._hide_completion_summary()
             return
 
-        failed_count = int(summary.get("failed_count") or 0)
-        accent_color = "#FFB340" if failed_count else "#34C759"
-        title = "Upload Finished with Issues" if failed_count else "Upload Complete"
+        issues = summary.get("failed_count") or summary.get("save_error_count")
+        accent_color = "#FFB340" if issues else "#34C759"
+        title = "Upload Finished with Issues" if issues else "Upload Complete"
 
         if not self.completion_panel.winfo_ismapped():
             self.completion_panel.pack(**self._queue_panel_pack_kwargs())
@@ -1045,7 +1053,8 @@ class LayoutMixin:
     def _refresh_completion_actions(self, summary: Dict[str, Any]) -> None:
         show_open = bool(summary.get("output_files"))
         show_copy = bool(summary.get("has_copy_text"))
-        show_actions = show_open or show_copy
+        show_retry = bool(summary.get("save_error_count"))
+        show_actions = show_open or show_copy or show_retry
 
         if show_actions:
             if not self.completion_actions.winfo_ismapped():
@@ -1053,6 +1062,10 @@ class LayoutMixin:
         elif self.completion_actions.winfo_ismapped():
             self.completion_actions.pack_forget()
 
+        if "btn_completion_retry_save" in self.__dict__:
+            self._set_completion_action_visible(
+                self.btn_completion_retry_save, show_retry, side="left", padx=(0, 6)
+            )
         self._set_completion_action_visible(
             self.btn_completion_open,
             show_open,
@@ -1242,6 +1255,8 @@ class LayoutMixin:
             )
 
     def _refresh_start_button_state(self, readiness: Optional[Dict[str, Any]] = None) -> None:
+        # An upload can finish after a concurrent import has disabled Retry.
+        self._refresh_queue_action_buttons(not self.file_widgets and not self.groups)
         if "btn_start" not in self.__dict__:
             return
 
@@ -1251,6 +1266,9 @@ class LayoutMixin:
             return
 
         self._configure_stop_button(False)
+        if self._import_in_progress():
+            self._configure_start_button("Importing...", "disabled")
+            return
         pending_count = self._pending_upload_count()
         if pending_count == 0:
             self._configure_start_button("Start Upload", "disabled")

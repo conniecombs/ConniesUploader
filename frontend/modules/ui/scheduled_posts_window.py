@@ -213,6 +213,15 @@ class ScheduledPostsWindow(ctk.CTkToplevel):
             anchor="w"
         )
 
+        if status == "unconfirmed":
+            ctk.CTkLabel(
+                info_frame,
+                text="Check the thread before rescheduling. This post won't be retried automatically.",
+                text_color="#FFB340",
+                wraplength=450,
+                justify="left",
+            ).pack(anchor="w")
+
         if status == "pending":
             ctk.CTkButton(
                 row,
@@ -247,7 +256,14 @@ class ScheduledPostsWindow(ctk.CTkToplevel):
             "Are you sure you want to cancel this scheduled post?",
         ):
             return
-        if self.api.cancel_scheduled_post(post_id):
-            self.refresh()
-        else:
-            messagebox.showerror("Error", "Failed to cancel post.")
+        try:
+            cancelled = self.api.cancel_scheduled_post(post_id)
+        except OSError as exc:
+            messagebox.showerror("Cancellation Failed", f"Could not save the cancellation.\n{exc}")
+            return
+        self.refresh()
+        if not cancelled:
+            messagebox.showwarning(
+                "Post Already Changed",
+                "This post is no longer pending. Check the updated list and the thread before rescheduling.",
+            )

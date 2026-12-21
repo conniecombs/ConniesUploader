@@ -143,11 +143,12 @@ class UploaderApp(
         self.upload_count = 0
         self.is_uploading = False
         self._finalizing = False
-        # Bumped by Clear List so a finalization still running for the cleared
-        # upload does not complete it afterwards.
+        # Start, rollback and Clear List invalidate statuses and finalizers
+        # that still belong to a previous upload.
         self._upload_generation = 0
         self.current_output_files = []
         self.copyable_output_files = []
+        self._pending_output_saves = []
         # Files queued by the most recent Start; the completion summary counts
         # only these.
         self.upload_run_files = set()

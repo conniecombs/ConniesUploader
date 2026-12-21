@@ -65,51 +65,31 @@ class FileQueueMixin:
         folder = filedialog.askdirectory()
         if not folder:
             return
-        has_subdirs = False
+        subdir_count = 0
         try:
-            has_subdirs = any(os.path.isdir(os.path.join(folder, d)) for d in os.listdir(folder))
+            with os.scandir(folder) as entries:
+                subdir_count = sum(entry.is_dir(follow_symlinks=False) for entry in entries)
         except OSError as e:
             logger.warning(f"Could not scan folder '{folder}' for subdirectories: {e}")
 
-        if has_subdirs:
+        mode: file_handler.FolderMode = "single"
+        if subdir_count:
             if messagebox.askyesno(
                 "Recursive Scan",
                 "Do you want to scan recursively for all subfolders containing images?",
             ):
-                dirs_to_add = []
-                for root, dirs, files in os.walk(folder):
-                    if any(f.lower().endswith(file_handler.VALID_EXTENSIONS) for f in files):
-                        dirs_to_add.append(root)
-                if dirs_to_add:
-                    dirs_to_add.sort(key=config.natural_sort_key)
-                    self._process_files(dirs_to_add)
-                else:
-                    messagebox.showinfo("Info", "No folders with supported images found.")
-                return
+                mode = "recursive"
+            elif messagebox.askyesno(
+                "Batch Add Groups",
+                f"This folder contains {subdir_count} immediate subfolders.\n"
+                "Do you want to add each as a separate group?",
+            ):
+                mode = "immediate"
+        self._process_files([folder], folder_mode=mode)
 
-            subdirs = [
-                os.path.join(folder, d)
-                for d in os.listdir(folder)
-                if os.path.isdir(os.path.join(folder, d))
-            ]
-            if subdirs:
-                if messagebox.askyesno(
-                    "Batch Add Groups",
-                    f"This folder contains {len(subdirs)} immediate subfolders.\nDo you want to add each as a separate group?",
-                ):
-                    self._process_files(subdirs)
-                    files_in_root = [
-                        f
-                        for f in os.listdir(folder)
-                        if os.path.isfile(os.path.join(folder, f))
-                        and f.lower().endswith(file_handler.VALID_EXTENSIONS)
-                    ]
-                    if files_in_root:
-                        self._process_files([folder])
-                    return
-        self._process_files([folder])
-
-    def _process_files(self, inputs, target_group=None):
+    def _process_files(
+        self, inputs, target_group=None, folder_mode: file_handler.FolderMode = "single"
+    ):
         """Process dropped or selected files/folders without blocking the UI thread."""
         inputs = [os.path.normpath(str(path)) for path in (inputs or [])]
         if not inputs:
@@ -124,6 +104,7 @@ class FileQueueMixin:
         show_previews = bool(preview_var.get()) if preview_var else True
         separate_batches = bool(separate_var.get()) if separate_var else False
         import_id, epoch = self._register_import()
+        self._refresh_queue_state()
 
         self.lbl_eta.configure(text=f"Scanning {len(inputs)} item(s)...")
         self.add_activity(f"Processing {len(inputs)} selected item(s).")
@@ -131,14 +112,13 @@ class FileQueueMixin:
             self.update_idletasks()
 
         executor = self.import_executor
-        if executor is None:
-            result = self._scan_import_inputs(inputs)
-            self._handle_import_complete(
-                import_id, epoch, result, target_group, show_previews, separate_batches
-            )
-            return
-
         try:
+            if executor is None:
+                result = self._scan_import_inputs(inputs, folder_mode)
+                self._handle_import_complete(
+                    import_id, epoch, result, target_group, show_previews, separate_batches
+                )
+                return
             executor.submit(
                 self._scan_import_worker,
                 import_id,
@@ -147,9 +127,11 @@ class FileQueueMixin:
                 target_group,
                 show_previews,
                 separate_batches,
+                folder_mode,
             )
         except Exception as e:
             self._finish_import(import_id, epoch)
+            self._refresh_queue_state()
             logger.error(f"✗ Error in _process_files: {e}", exc_info=True)
             self.lbl_eta.configure(text="Error processing files")
             self.add_activity(f"Error processing files: {e}", "error")
@@ -159,6 +141,11 @@ class FileQueueMixin:
 
     def _import_lock(self):
         return self.lock
+
+    def _import_in_progress(self) -> bool:
+        """The upload snapshot is incomplete until all scanned rows have loaded."""
+        with self._import_lock():
+            return bool(self.active_import_ids or self.pending_ui_rows)
 
     def _register_import(self) -> Tuple[int, int]:
         with self._import_lock():
@@ -186,32 +173,32 @@ class FileQueueMixin:
         target_group: Any,
         show_previews: bool,
         separate_batches: bool,
+        folder_mode: file_handler.FolderMode = "single",
     ) -> None:
         try:
-            result = self._scan_import_inputs(inputs)
+            result = self._scan_import_inputs(inputs, folder_mode)
         except Exception as e:
             # Still report back so the import is finished instead of left pending.
             logger.error(f"✗ Import scan failed: {e}", exc_info=True)
             result = self._empty_import_result()
             result["rejected_details"].append(f"Import failed: {e}")
-        if not self._is_import_epoch_current(epoch):
-            return
-        try:
-            self.ui_queue.put(
-                (
-                    "import_complete",
-                    import_id,
-                    epoch,
-                    result,
-                    target_group,
-                    show_previews,
-                    separate_batches,
-                ),
-                timeout=5.0,
-            )
-        except queue.Full:
-            self._finish_import(import_id, epoch)
-            logger.warning("UI queue full, dropping completed import scan.")
+        event = (
+            "import_complete",
+            import_id,
+            epoch,
+            result,
+            target_group,
+            show_previews,
+            separate_batches,
+        )
+        # Thumbnails may fill the queue. Keep the scan active until the UI
+        # receives the result or Clear List / shutdown invalidates this epoch.
+        while self._is_import_epoch_current(epoch):
+            try:
+                self.ui_queue.put(event, timeout=0.5)
+                return
+            except queue.Full:
+                continue
 
     @staticmethod
     def _empty_import_result() -> Dict[str, Any]:
@@ -224,7 +211,9 @@ class FileQueueMixin:
             "empty_folders": [],
         }
 
-    def _scan_import_inputs(self, inputs: List[str]) -> Dict[str, Any]:
+    def _scan_import_inputs(
+        self, inputs: List[str], folder_mode: file_handler.FolderMode = "single"
+    ) -> Dict[str, Any]:
         result = self._empty_import_result()
 
         for path in inputs:
@@ -235,20 +224,23 @@ class FileQueueMixin:
                 logger.info(f"   📂 Scanning folder: {folder_name}")
                 try:
                     rejected_in_folder = []
-                    files_in_folder = file_handler.get_files_from_directory(
-                        path, rejected=rejected_in_folder
+                    batches = file_handler.get_folder_batches(
+                        path, folder_mode, rejected=rejected_in_folder
                     )
                     for rejected_path, reason in rejected_in_folder:
                         result["rejected_details"].append(
                             f"{os.path.basename(rejected_path)}: {reason}"
                         )
-                    if files_in_folder:
+                    for batch in sorted(batches, key=lambda p: config.natural_sort_key(str(p))):
+                        files_in_folder = batches[batch]
                         files_in_folder.sort(key=config.natural_sort_key)
                         logger.info(f"      ✓ Found {len(files_in_folder)} valid image(s)")
-                        result["folder_batches"].append((folder_name, files_in_folder))
+                        result["folder_batches"].append(
+                            (batch.name or folder_name, files_in_folder)
+                        )
                         result["folder_count"] += 1
                         result["file_count"] += len(files_in_folder)
-                    elif not rejected_in_folder:
+                    if not batches and not rejected_in_folder:
                         logger.warning(f"      ⚠ No valid images in folder: {folder_name}")
                         result["empty_folders"].append(folder_name)
                 except Exception as e:
@@ -304,6 +296,7 @@ class FileQueueMixin:
         if file_count == 0:
             logger.warning("⚠ No valid files were processed from the drop")
             self._notify_no_valid_files(empty_folders, rejected_details)
+            self._refresh_queue_state()
             return
 
         queued_count = self._queue_import_rows(
@@ -313,6 +306,7 @@ class FileQueueMixin:
             status_msg = "No new files were added."
             self.lbl_eta.configure(text=status_msg)
             self.add_activity(status_msg, "warning")
+            self._refresh_queue_state()
             return
 
         logger.info(f"✓ Queued {queued_count} file(s) from {folder_count} folder(s)")

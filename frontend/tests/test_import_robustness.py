@@ -6,15 +6,17 @@
 import os
 import queue
 from threading import Lock
+from unittest.mock import Mock, patch
 
 import pytest
 
 from modules import config
 from modules import file_handler
 from modules.exceptions import InvalidFileException
+from modules.ui.Main_Window import file_queue
 from modules.ui.main_window import UploaderApp
 from tests.app_factory import make_app
-from tests.test_main_window_contract import FakeGroup, FakeLabel, FakeVar
+from tests.test_main_window_contract import FakeExecutor, FakeFrame, FakeGroup, FakeLabel, FakeVar
 
 
 def _touch(path, data=b"x"):
@@ -112,7 +114,7 @@ def test_import_worker_failure_still_completes_the_import():
     app.ui_queue = queue.Queue()
     import_id, epoch = app._register_import()
 
-    def explode(_inputs):
+    def explode(_inputs, _mode):
         raise RuntimeError("scan blew up")
 
     app._scan_import_inputs = explode
@@ -124,6 +126,161 @@ def test_import_worker_failure_still_completes_the_import():
     UploaderApp._handle_import_complete(app, *item[1:])
     assert app.active_import_ids == set()
     assert any("scan blew up" in issue for issue in app.import_checks[-1])
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("choices", "expected"),
+    [
+        ([True], {"Album": ["a.jpg"], "Set2": ["b.jpg"], "Set10": ["c.jpg"], "Sub": ["d.jpg"]}),
+        ([False, True], {"Album": ["a.jpg"], "Set2": ["b.jpg"], "Set10": ["c.jpg", "d.jpg"]}),
+        ([False, False], {"Album": ["a.jpg", "b.jpg", "c.jpg", "d.jpg"]}),
+    ],
+)
+def test_add_folder_groups_in_one_background_walk(tmp_path, monkeypatch, choices, expected):
+    root = tmp_path / "Album"
+    for name in ("a.jpg", "Set10/c.jpg", "Set10/Sub/d.jpg", "Set2/b.jpg", "Empty/info.txt"):
+        _touch(str(root / name))
+    app = _import_app()
+    app.import_executor = FakeExecutor()
+    monkeypatch.setattr(file_queue.filedialog, "askdirectory", lambda: str(root))
+    monkeypatch.setattr(file_queue.messagebox, "askyesno", Mock(side_effect=choices))
+
+    with patch.object(os, "walk", wraps=os.walk) as walk:
+        app.add_folder()
+        walk.assert_not_called()
+        [(worker, args)] = app.import_executor.calls
+        worker(*args)
+        walk.assert_called_once()
+    event = app.ui_queue.get_nowait()
+    app._handle_import_complete(*event[1:])
+    _drain_rows(app)
+    assert [group.title for group in app.groups] == list(expected)
+    for group in app.groups:
+        assert [os.path.basename(path) for path in group.files] == expected[group.title]
+
+
+@pytest.mark.unit
+def test_recursive_scan_applies_limit_to_whole_batches_independently(tmp_path, monkeypatch):
+    monkeypatch.setattr(file_handler, "MAX_SCAN_FILES", 1)
+    root = tmp_path / "Album"
+    for name in ("a.jpg", "Big/b.jpg", "Big/c.jpg", "Big/Sub/d.jpg"):
+        _touch(str(root / name))
+
+    result = _import_app()._scan_import_inputs([str(root)], "recursive")
+
+    assert [name for name, _ in result["folder_batches"]] == ["Album", "Sub"]
+    assert result["file_count"] == 2
+    assert result["rejected_details"][0].startswith("Big: Too many files")
+
+
+@pytest.mark.unit
+def test_import_completion_retries_full_queue_until_delivered_or_cleared(monkeypatch):
+    app = _import_app()
+    put = Mock(side_effect=[queue.Full, None])
+    monkeypatch.setattr(app.ui_queue, "put", put)
+    import_id, epoch = app._register_import()
+    app._scan_import_worker(import_id, epoch, [], None, False, False)
+    assert put.call_count == 2
+    assert app._import_in_progress()
+    app._handle_import_complete(*put.call_args.args[0][1:])
+    assert not app._import_in_progress()
+
+    def clear_while_full(*args, **kwargs):
+        app._clear_import_work()
+        raise queue.Full
+
+    put.side_effect = clear_while_full
+    import_id, epoch = app._register_import()
+    app._scan_import_worker(import_id, epoch, [], None, False, False)
+    assert put.call_count == 3
+    assert not app._import_in_progress()
+
+
+def _ready_queue():
+    app = _import_app()
+    del app._refresh_queue_state
+    app.btn_start = FakeFrame()
+    app.btn_clear_list = FakeFrame()
+    app.btn_retry_failed = FakeFrame()
+    app.lbl_file_summary = FakeLabel()
+    app.empty_queue_frame = FakeFrame()
+    app._host_readiness_for = lambda service: {}
+    app.var_service = FakeVar("pixhost.cc")
+    app.import_executor = FakeExecutor()
+    app.file_widgets = {"old.jpg": {"state": "failed"}, "ready.jpg": {"state": "pending"}}
+    app.groups = [FakeGroup("Existing", list(app.file_widgets))]
+    return app
+
+
+@pytest.mark.unit
+def test_start_and_retries_wait_for_scans_and_final_ui_row(tmp_path, monkeypatch):
+    app = _ready_queue()
+    monkeypatch.setattr(config, "UI_QUEUE_BATCH_SIZE", 1)
+    app._apply_auto_covers_to_group = Mock()
+
+    def create_row(path, image, group, **kwargs):
+        group.add_file(path)
+        app.file_widgets[path] = {"group": group, "state": "pending"}
+        app.pending_filepaths.discard(path)
+
+    app._create_row = create_row
+    app._process_files([_touch(str(tmp_path / f"{i}.jpg")) for i in range(2)])
+    [(worker, args)] = app.import_executor.calls
+
+    def assert_blocked():
+        assert app.btn_start.options["state"] == "disabled"
+        assert app.btn_retry_failed.options["state"] == "disabled"
+        assert app.btn_clear_list.options["state"] == "normal"
+        app.start_upload()
+        app.retry_failed()
+        app._retry_file("old.jpg")
+        assert app.file_widgets["old.jpg"]["state"] == "failed"
+        assert all(level == "warning" and "import" in text for level, text in app.activity[-3:])
+
+    assert_blocked()
+    worker(*args)
+    app._process_ui_queue()
+    assert len(app.pending_ui_rows) == 1
+    assert_blocked()
+    app._process_ui_queue()
+    assert app.btn_start.options["state"] == "normal"
+    assert app.btn_start.options["text"] == "Start Upload (3)"
+    assert app.btn_retry_failed.options["state"] == "normal"
+
+
+@pytest.mark.unit
+def test_controls_recover_after_empty_import_and_deleted_rows(tmp_path):
+    app = _ready_queue()
+    app._process_files([str(tmp_path)])
+    [(worker, args)] = app.import_executor.calls
+    worker(*args)
+    app._process_ui_queue()
+    assert app.btn_start.options["state"] == "normal"
+
+    deleted = FakeGroup("Deleted")
+    app._enqueue_rows_for_group(["gone.jpg"], deleted, False, app.import_epoch)
+    app._refresh_queue_state()
+    assert app.btn_start.options["state"] == "disabled"
+    deleted.destroy()
+    app._process_ui_queue()
+    assert app.btn_start.options["state"] == "normal"
+    assert app.btn_retry_failed.options["state"] == "normal"
+
+
+@pytest.mark.unit
+def test_retry_recovers_when_an_upload_outlasts_an_import(tmp_path):
+    app = _ready_queue()
+    app.is_uploading = True
+    app._process_files([str(tmp_path)])
+    [(worker, args)] = app.import_executor.calls
+    worker(*args)
+    app._process_ui_queue()
+    assert app.btn_retry_failed.options["state"] == "disabled"
+
+    app.is_uploading = False
+    app._refresh_start_button_state()
+    assert app.btn_retry_failed.options["state"] == "normal"
 
 
 # --- E8: scan limit counts only importable files ---------------------------

@@ -101,6 +101,19 @@ def no_worker_restart(monkeypatch):
 
 
 @pytest.mark.unit
+def test_concurrent_preflight_checks_preserve_existing_files(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    existing = tmp_path / ".conniesuploader_write_test"
+    existing.write_bytes(b"keep")
+    app = _ui_app()
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(app._assert_folder_writable, [str(tmp_path)] * 4))
+    assert list(tmp_path.iterdir()) == [existing]
+    assert existing.read_bytes() == b"keep"
+
+
+@pytest.mark.unit
 def test_start_upload_keeps_imx_api_key_out_of_saved_settings(tmp_path, no_worker_restart):
     saved = []
     app = _start_ready_app(tmp_path, saved)
@@ -210,6 +223,113 @@ def test_batches_with_colliding_output_names_never_overwrite(
     assert history == ["http://v/a", "http://v/b"]
     summary = UploaderApp._build_completion_summary(app)
     assert UploaderApp._completion_output_text(app, summary) == "http://v/a\n\nhttp://v/b"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("failed_part", ["output", "history", "links"])
+def test_retry_save_only_repeats_missing_writes_and_never_reposts(
+    tmp_path, monkeypatch, failed_part
+):
+    from modules.ui.Main_Window import runtime
+
+    file = str(tmp_path / "one.jpg")
+    app = _output_app(tmp_path, [])
+    app.var_auto_copy = FakeVar(False)
+    group = _real_group("Set", [file])
+    group.selected_template = "BBCode"
+    group.selected_thread = "Target"
+    group.batch_index = 0
+    app.groups = [group]
+    app.is_uploading = True
+    app.upload_run_files = {file}
+    app.file_widgets = {file: _row(group, "success", upload_result=("http://v/1", "http://t/1"))}
+    write = runtime.write_new_text_file
+
+    def fail_one(directory, stem, tail, text):
+        part = "history" if directory == app.central_history_path else "output"
+        if tail.endswith("_links.txt"):
+            part = "links"
+        if part == failed_part:
+            raise OSError("disk full")
+        return write(directory, stem, tail, text)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(runtime, "write_new_text_file", fail_one)
+        app._update_group_progress(file)
+        app._on_upload_complete()
+        summary = app._set_completion_summary.call_args.args[0]
+        assert group.lbl_counts.text == "(Save failed)"
+        assert summary["save_error_count"] == 1
+        assert "still need saving" in summary["status_text"]
+        assert summary["uploaded_count"] == 1
+        assert summary["generated_count"] == int(failed_part != "output")
+        app.current_completion_summary = summary
+        app._retry_output_saves()
+        assert len(app._pending_output_saves) == 1
+
+    # A later template edit must not alter the output we are recovering.
+    app.template_mgr.apply = Mock(side_effect=AssertionError("rendered twice"))
+    app._retry_output_saves()
+    app._recheck_group_output(group)
+    assert group.lbl_counts.text == "(Completed)"
+    assert summary["save_error_count"] == 0
+    assert summary["generated_count"] == 1
+    assert summary["has_copy_text"]
+    assert len(list(Path(app.output_dir).iterdir())) == 2
+    assert len(list(Path(app.central_history_path).iterdir())) == 1
+    assert app._completion_output_text(summary) == "http://v/1"
+    if failed_part == "output":
+        app.auto_poster.queue_post.assert_not_called()
+        app.auto_poster.skip.assert_called_once()
+    else:
+        app.auto_poster.queue_post.assert_called_once()
+        app.auto_poster.skip.assert_not_called()
+
+
+@pytest.mark.unit
+def test_unsaved_output_survives_a_cancelled_clear_or_exit(tmp_path, monkeypatch):
+    app = _ui_app(tmp_path)
+    app._pending_output_saves = [object()]
+    confirm = Mock(return_value=False)
+    monkeypatch.setattr("modules.ui.Main_Window.runtime.messagebox.askyesno", confirm)
+    app.clear_list()
+    app.graceful_shutdown()
+    assert confirm.call_count == 2
+    assert len(app._pending_output_saves) == 1
+
+
+@pytest.mark.unit
+def test_retry_save_button_is_available_even_when_no_files_were_saved():
+    app = _ui_app()
+    app.completion_actions = FakeFrame()
+    app.btn_completion_retry_save = FakeFrame()
+    app.btn_completion_copy = FakeFrame()
+    app.btn_completion_open = FakeFrame()
+    app.btn_completion_schedule = FakeFrame()
+    app._refresh_completion_actions({"save_error_count": 1})
+    assert app.completion_actions.mapped and app.btn_completion_retry_save.mapped
+    assert not app.btn_completion_copy.mapped and not app.btn_completion_schedule.mapped
+    app._refresh_completion_actions({"output_files": ["report.txt"], "save_error_count": 0})
+    assert not app.btn_completion_retry_save.mapped and app.btn_completion_open.mapped
+
+
+@pytest.mark.unit
+def test_recovering_previous_batch_keeps_it_out_of_current_copy_and_post(tmp_path, monkeypatch):
+    from modules.ui.Main_Window import runtime
+
+    app = _ui_app(tmp_path)
+    group = FakeGroup("First", ["a.jpg"])
+    group.selected_template = "BBCode"
+    app.results = [("a.jpg", "http://v/first", "")]
+    with monkeypatch.context() as patch:
+        patch.setattr(runtime, "write_new_text_file", Mock(side_effect=OSError("disk full")))
+        app.generate_group_output(group)
+    app.current_output_files = []
+    app.copyable_output_files = []
+    app._retry_output_saves()
+    assert len(list(Path(app.output_dir).glob("*.txt"))) == 1
+    assert not app._pending_output_saves
+    assert not app.current_output_files and not app.copyable_output_files
 
 
 @pytest.mark.unit

@@ -1548,6 +1548,54 @@ def _read_json(path):
 
 @pytest.mark.unit
 class TestTemplateFileRobustness:
+    @pytest.mark.parametrize("original", [b'{"Mine":', b'{"Mine":42,"Good":"#all_images#"}'])
+    def test_backup_failure_protects_the_original_on_startup_and_save(
+        self, tmp_path, monkeypatch, original
+    ):
+        path = tmp_path / "templates.json"
+        path.write_bytes(original)
+
+        def denied(*args):
+            raise PermissionError("cannot create backup")
+
+        monkeypatch.setattr("modules.template_manager.shutil.copy2", denied)
+        manager = TemplateManager(str(path))
+        issue = manager.get_recovery_issue()
+        assert issue["backup_path"] is None
+        assert "No backup" in issue["message"]
+        assert path.read_bytes() == original
+        with pytest.raises(OSError, match="Cannot safely overwrite"):
+            manager.save()
+        assert path.read_bytes() == original
+        manager.restore_defaults()
+        assert _read_json(path) == manager.defaults
+
+    def test_read_error_leaves_templates_intact_and_later_merges_edits(self, tmp_path, monkeypatch):
+        path = tmp_path / "templates.json"
+        original = {"BBCode": "custom #all_images#", "Mine": "mine #all_images#"}
+        path.write_text(json.dumps(original), encoding="utf-8")
+
+        def denied(*args):
+            raise PermissionError("busy")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(TemplateManager, "_read_json_file", denied)
+            manager = TemplateManager(str(path))
+            assert manager.get_recovery_issue()["backup_path"] is None
+            with pytest.raises(PermissionError):
+                manager.save()
+        assert _read_json(path) == original
+        manager.set_template("New", "new #all_images#")
+        assert _read_json(path) == {**original, "New": "new #all_images#"}
+
+    def test_save_refuses_damage_that_appeared_after_loading(self, tmp_path):
+        path = tmp_path / "templates.json"
+        manager = TemplateManager(str(path))
+        path.write_bytes(b'{"Recoverable": "text",')
+        with pytest.raises(OSError):
+            manager.save()
+        assert path.read_bytes() == b'{"Recoverable": "text",'
+
     def test_saves_from_two_windows_merge_instead_of_overwriting(self, tmp_path):
         path = tmp_path / "templates.json"
         first = TemplateManager(str(path))

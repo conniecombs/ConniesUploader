@@ -61,6 +61,7 @@ class MenuActionsMixin:
         menubar.add_cascade(label="File", menu=file_menu)
         file_menu.add_command(label="Add Files", command=self.add_files)
         file_menu.add_command(label="Add Folder", command=self.add_folder)
+        file_menu.add_command(label="Retry Failed Saves", command=self._retry_output_saves)
         file_menu.add_separator()
         file_menu.add_command(label="Exit", command=self.graceful_shutdown)
 
@@ -205,7 +206,11 @@ class MenuActionsMixin:
         ):
             return
 
-        self.template_mgr.restore_defaults()
+        try:
+            self.template_mgr.restore_defaults()
+        except OSError as exc:
+            messagebox.showerror("Reset Templates", f"Could not restore defaults.\n{exc}")
+            return
         self.add_activity("Template defaults restored.", "success")
         messagebox.showinfo("Templates Restored", "Default templates have been restored.")
 
@@ -220,10 +225,7 @@ class MenuActionsMixin:
         self._template_recovery_notice_shown = True
         # The template manager says what happened: either the whole file was unreadable
         # and defaults were restored, or only some entries were skipped.
-        summary = issue.get("message") or (
-            "Saved templates could not be loaded. Defaults were restored "
-            "and the broken file was preserved."
-        )
+        summary = issue.get("message") or "Saved templates could not be loaded."
         self.add_activity(summary, "warning")
 
         dlg = ctk.CTkToplevel(self)
@@ -270,7 +272,17 @@ class MenuActionsMixin:
                 self._open_path(os.path.dirname(path))
 
         def restore_defaults():
-            self.template_mgr.restore_defaults()
+            if not issue.get("backup_path") and not messagebox.askyesno(
+                "Replace Templates",
+                "There is no backup. Replace the original file with default templates?",
+                parent=dlg,
+            ):
+                return
+            try:
+                self.template_mgr.restore_defaults()
+            except OSError as exc:
+                feedback.configure(text=f"Could not restore defaults. {exc}")
+                return
             feedback.configure(text="Default templates restored.")
             self.add_activity("Template defaults restored.", "success")
 

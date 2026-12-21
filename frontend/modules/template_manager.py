@@ -191,8 +191,12 @@ class TemplateManager:
             self._migrate_legacy_templates()
         self.recovery_issue: Optional[Dict[str, Any]] = None
         self._saved_state: Dict[str, str] = {}
-        self.load()
-        self.save(validate=False)
+        # Keep recovery and normalization together. Never write the in-memory
+        # defaults over a file we could neither read nor back up.
+        with _STORAGE_LOCK:
+            self._load()
+            if not self.recovery_issue or self.recovery_issue["backup_path"]:
+                self.save(validate=False, replace=True)
 
     def _migrate_legacy_templates(self) -> None:
         if os.path.exists(self.filepath) or not os.path.exists(LEGACY_TEMPLATE_FILE):
@@ -234,42 +238,49 @@ class TemplateManager:
     def _load(self) -> None:
         # What the file held when this window last read or wrote it; save() applies
         # only the differences from it, so other windows' saves are kept.
-        self._saved_state = {}
-        if not os.path.exists(self.filepath):
-            return
+        self.recovery_issue = None
+        self._saved_state = self.defaults.copy()
         try:
             saved = self._read_json_file(self.filepath)
             if not isinstance(saved, dict):
                 raise ValueError("Template file must contain a JSON object.")
-        except Exception as e:
-            backup_path = self._backup_unreadable_file()
-            self.recovery_issue = {
-                "filepath": os.path.abspath(self.filepath),
-                "backup_path": backup_path,
-                "error": str(e),
-                "message": (
-                    "Saved templates could not be loaded. Defaults were restored "
-                    "and the broken file was preserved."
-                ),
-            }
+        except FileNotFoundError:
+            return
+        except OSError as e:
+            # A transient read error is not evidence of corrupt data.
+            self._report_recovery(str(e), "Saved templates could not be read.", None)
+            return
+        except ValueError as e:
+            self._report_recovery(
+                str(e),
+                "Saved templates could not be loaded. Using defaults.",
+                self._backup_unreadable_file(),
+            )
             logger.error(f"Error loading templates: {e}")
             return
 
         kept, dropped = self._split_text_entries(saved)
         self.templates.update(kept)
-        self._saved_state = dict(kept)
-        self.recovery_issue = None
+        self._saved_state.update(kept)
         if dropped:
-            self.recovery_issue = {
-                "filepath": os.path.abspath(self.filepath),
-                "backup_path": self._backup_unreadable_file(),
-                "error": self._dropped_entries_message(dropped),
-                "message": (
-                    "Some saved templates could not be loaded and were skipped. "
-                    "The other templates were kept and the original file was preserved."
-                ),
-            }
+            self._report_recovery(
+                self._dropped_entries_message(dropped),
+                "Skipped unreadable entries and kept the other templates.",
+                self._backup_unreadable_file(),
+            )
             logger.warning(f"Skipped template entries that are not text: {', '.join(dropped)}")
+
+    def _report_recovery(self, error: str, message: str, backup_path: Optional[str]) -> None:
+        if backup_path:
+            message += " A backup of the original file was saved."
+        else:
+            message += " No backup was made. The original file was left unchanged."
+        self.recovery_issue = {
+            "filepath": os.path.abspath(self.filepath),
+            "backup_path": backup_path,
+            "error": error,
+            "message": message,
+        }
 
     def _dropped_entries_message(self, dropped: List[str]) -> str:
         message = (
@@ -320,23 +331,25 @@ class TemplateManager:
         return merged
 
     def _read_saved_templates(self) -> Optional[Dict[str, str]]:
-        """Return the file's text templates, or None when it is missing or unreadable."""
-        if not os.path.exists(self.filepath):
-            return None
+        """Only a missing file can be safely created from scratch during a save."""
         try:
             saved = self._read_json_file(self.filepath)
-        except (OSError, ValueError) as e:
-            logger.warning(f"Replacing unreadable template file {self.filepath}: {e}")
+            if not isinstance(saved, dict) or self._split_text_entries(saved)[1]:
+                raise ValueError("The file contains invalid template entries.")
+        except FileNotFoundError:
             return None
-        if not isinstance(saved, dict):
-            return None
-        return self._split_text_entries(saved)[0]
+        except ValueError as exc:
+            raise OSError(
+                "Cannot safely overwrite the damaged templates file. "
+                "Repair the file or reopen the app to retry recovery."
+            ) from exc
+        return saved
 
     def _backup_unreadable_file(self) -> Optional[str]:
         try:
             folder = os.path.dirname(os.path.abspath(self.filepath))
             base_name = os.path.basename(self.filepath)
-            stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+            stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
             backup_path = os.path.join(folder, f"{base_name}.broken-{stamp}.bak")
             shutil.copy2(self.filepath, backup_path)
             return backup_path
@@ -350,9 +363,14 @@ class TemplateManager:
         return dict(self.recovery_issue)
 
     def restore_defaults(self) -> None:
+        previous = self.templates
         self.templates = self.defaults.copy()
+        try:
+            self.save(replace=True)
+        except OSError:
+            self.templates = previous
+            raise
         self.recovery_issue = None
-        self.save(replace=True)
 
     def get_template(self, fmt: str) -> str:
         return self.templates.get(fmt, self.defaults.get(fmt, ""))

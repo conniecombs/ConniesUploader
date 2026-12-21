@@ -3,8 +3,11 @@
 
 """UploadChecks behavior for the main window."""
 
+import tempfile
+
 from modules.imx_api import ImxApiError, validate_gallery_name
 from modules.plugins.base import uses_python_upload_parsing
+from modules.upload_results import collect_secrets, redact_secrets
 
 from .common import (  # noqa: F401
     Any,
@@ -62,6 +65,10 @@ class UploadChecksMixin:
                 "Wait for the current upload to finish before starting another.", "warning"
             )
             return
+        if self._import_in_progress():
+            self.add_activity("Wait for files to finish importing before uploading.", "warning")
+            self._refresh_start_button_state()
+            return
 
         pending_by_group = {}
         for grp in self.groups:
@@ -77,6 +84,8 @@ class UploadChecksMixin:
             return
 
         self._set_completion_summary(None)
+        starting = False
+        dispatch_attempted = False
         try:
             # Credentials never go into cfg: it is saved to user_settings.json
             # and sent to the sidecar as job config. Plugins read keys from
@@ -116,18 +125,10 @@ class UploadChecksMixin:
             for detail in getattr(self, "preflight_detail_lines", [])[:6]:
                 self.add_activity(detail)
 
+            starting = True
+            self._upload_generation += 1
             self.cancel_event.clear()
-            self.results = []
-            self.result_queue = queue.Queue(maxsize=1000)
-            self.upload_manager.result_queue = self.result_queue
-
             self.pix_galleries_to_finalize = []
-            # Copy, Open Output, Schedule Post and the summary describe this
-            # run only, not outputs of earlier runs in the session.
-            self.clipboard_buffer = []
-            self.current_output_files = []
-            self.copyable_output_files = []
-            self.upload_run_files = {fp for files in pending_by_group.values() for fp in files}
             self._register_selected_pixhost_galleries_for_finalization(pending_by_group, upload_cfg)
 
             self._configure_start_button("Uploading...", "disabled")
@@ -170,17 +171,65 @@ class UploadChecksMixin:
                     is_uploading_callback=lambda: self.is_uploading, cancel_event=self.cancel_event
                 )
 
-            # Increment the global Firebase counter asynchronously
-            threading.Thread(target=self._increment_firebase_counter, daemon=True).start()
-
-            self.upload_manager.start_batch(pending_by_group, upload_cfg, self.creds)
+            results = queue.Queue(maxsize=1000)
+            dispatch_attempted = True
+            self.upload_manager.start_batch(
+                pending_by_group,
+                upload_cfg,
+                self.creds,
+                result_queue=results,
+                ui_generation=self._upload_generation,
+            )
 
         except Exception as e:
+            if starting:
+                self._rollback_upload_start(pending_by_group, dispatch_attempted)
+            secrets = collect_secrets(self.creds)
             if hasattr(e, "errors"):
-                self._handle_preflight_issues([str(error) for error in e.errors])
+                self._handle_preflight_issues(
+                    [redact_secrets(str(error), secrets) for error in e.errors]
+                )
             else:
-                messagebox.showerror("Error starting upload", str(e))
+                messagebox.showerror("Error starting upload", redact_secrets(str(e), secrets))
             self._refresh_start_button_state()
+            return
+
+        # Publish the new run only after dispatch starts. Until now a failed
+        # Start must not discard the user's previous output or clipboard text.
+        self.results = []
+        self.result_queue = results
+        self.clipboard_buffer = []
+        self.current_output_files = []
+        self.copyable_output_files = []
+        self.upload_run_files = {fp for files in pending_by_group.values() for fp in files}
+        try:
+            threading.Thread(target=self._increment_firebase_counter, daemon=True).start()
+        except RuntimeError:
+            logger.warning("Could not start the upload counter worker")
+
+    def _rollback_upload_start(self, pending_by_group, dispatch_attempted: bool) -> None:
+        """Return this attempt's queued rows to a retryable state before showing the error."""
+        self._upload_generation += 1
+        self.cancel_event.set()
+        self.is_uploading = False
+        self.upload_total = self.upload_count = 0
+        self.pix_galleries_to_finalize = []
+        if dispatch_attempted:
+            try:
+                self.upload_manager.cancel_batch()
+            except Exception:
+                # A failed sidecar or thread startup can also prevent Stop.
+                logger.warning("Could not cancel the failed upload startup")
+        for files in pending_by_group.values():
+            for fp in files:
+                row = self.file_widgets.get(fp)
+                if row and row["state"] == "queued":
+                    self._reset_row_for_retry(row)
+                    if row.get("remove"):
+                        row["remove"].configure(state="normal")
+        self._configure_stop_button(False)
+        self.lbl_eta.configure(text="Upload could not start. Try again.")
+        self.add_activity("Upload could not start. Pending files are ready to retry.", "error")
 
     @staticmethod
     def _group_posts(group: Any) -> bool:
@@ -585,13 +634,9 @@ class UploadChecksMixin:
 
     def _assert_folder_writable(self, folder: str) -> None:
         os.makedirs(folder, exist_ok=True)
-        test_path = os.path.join(folder, ".conniesuploader_write_test")
-        with open(test_path, "w", encoding="utf-8") as handle:
-            handle.write("ok")
-        try:
-            os.remove(test_path)
-        except OSError as exc:
-            logger.warning(f"Could not remove preflight test file {test_path}: {exc}")
+        with tempfile.NamedTemporaryFile(dir=folder, prefix=".conniesuploader_") as handle:
+            handle.write(b"ok")
+            handle.flush()
 
     def _preflight_issues_need_credentials(self, issues: List[str]) -> bool:
         credential_words = ("credential", "client id", "access token", "password", "api key")

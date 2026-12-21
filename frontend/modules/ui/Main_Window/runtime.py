@@ -5,6 +5,7 @@
 
 import re
 import urllib.parse
+from dataclasses import dataclass
 
 from .common import (  # noqa: F401
     Any,
@@ -104,6 +105,21 @@ def direct_image_url(service_id: str, viewer_url: str, thumb_url: str) -> str:
     return thumb_url
 
 
+@dataclass(eq=False)
+class _OutputSave:
+    """Keep the rendered content and unfinished writes, never a posting request."""
+
+    group: Any
+    run_files: List[str]
+    directory: str
+    history_directory: str
+    stem: str
+    text: str
+    links: str = ""
+    report: bool = False
+    path: str = ""
+
+
 def write_new_text_file(directory: str, stem: str, tail: str, text: str) -> str:
     """Write ``text`` to a new file ``directory/stem + tail`` and return its path.
 
@@ -116,10 +132,20 @@ def write_new_text_file(directory: str, stem: str, tail: str, text: str) -> str:
         suffix = "" if attempt == 1 else f"_{attempt}"
         path = os.path.join(directory, f"{stem}{suffix}{tail}")
         try:
-            with open(path, "x", encoding="utf-8") as handle:
-                handle.write(text)
+            handle = open(path, "x", encoding="utf-8")
         except FileExistsError:
             continue
+        try:
+            with handle:
+                handle.write(text)
+        except (OSError, UnicodeError):
+            # This attempt owns the newly created path. Do not leave a
+            # truncated output that looks like a successful save.
+            try:
+                os.remove(path)
+            except OSError as exc:
+                logger.warning(f"Could not remove incomplete output {path}: {exc}")
+            raise
         return path
     raise FileExistsError(f"No free file name for {stem}{tail} in {directory}")
 
@@ -218,6 +244,9 @@ class RuntimeMixin:
 
         if touched_groups:
             self._finish_ui_row_batch(touched_groups)
+        elif row_limit < config.UI_QUEUE_BATCH_SIZE and not self.pending_ui_rows:
+            # The final pending rows may have belonged to a deleted group.
+            self._refresh_queue_state()
 
         remaining = len(self.pending_ui_rows)
         if processed_rows > 0 and (self.ui_queue.qsize() > 100 or remaining > 100):
@@ -290,6 +319,11 @@ class RuntimeMixin:
         try:
             while prog_limit > 0:
                 item = self.progress_queue.get_nowait()
+                if len(item) > 3 and item[3] != self._upload_generation:
+                    # A Stop worker may have collected these before Clear List
+                    # and then waited for this bounded queue to have space.
+                    prog_limit -= 1
+                    continue
                 k = item[0]
                 if k == "activity":
                     message, level = item[2]
@@ -681,6 +715,9 @@ class RuntimeMixin:
                 "Wait for the current upload to finish before retrying one file.", "warning"
             )
             return
+        if self._import_in_progress():
+            self.add_activity("Wait for the import to finish before retrying.", "warning")
+            return
 
         with self.lock:
             row_data = self.file_widgets.get(filepath)
@@ -821,6 +858,9 @@ class RuntimeMixin:
         pending rows are removed and every remaining row uploaded, the batch
         produces its normal output. A batch that already has it keeps it.
         """
+        if any(save.group is group and not save.report for save in self._pending_output_saves):
+            self._retry_output_saves(group)
+            return
         if not group.files:
             return
         has_normal_output = group.is_completed and not getattr(
@@ -835,7 +875,7 @@ class RuntimeMixin:
         outputs_before = len(self.copyable_output_files)
         self._reset_group_completion(group)
         self._update_group_progress(group.files[0])
-        if len(self.copyable_output_files) > outputs_before:
+        if len(self.copyable_output_files) > outputs_before or self._pending_output_saves:
             self._show_outputs_in_completion_summary()
 
     def _show_outputs_in_completion_summary(self) -> None:
@@ -845,14 +885,14 @@ class RuntimeMixin:
         the summary must list output a later re-check wrote. When no summary is
         shown (Start hid it before a Retry stopped), a new one is shown.
         """
-        summary = self.current_completion_summary
-        if not summary:
-            self._set_completion_summary(self._build_completion_summary())
-            return
-        summary["output_files"] = list(self.current_output_files)
-        summary["generated_count"] = len(summary["output_files"])
-        summary["copyable_output_files"] = list(self.copyable_output_files)
-        summary["has_copy_text"] = bool(self.clipboard_buffer or self.copyable_output_files)
+        summary = self._build_completion_summary()
+        if self.current_completion_summary:
+            summary["copied_to_clipboard"] = self.current_completion_summary.get(
+                "copied_to_clipboard", False
+            )
+            self.current_completion_summary.update(summary)
+            summary = self.current_completion_summary
+        self.lbl_eta.configure(text=summary["status_text"])
         self._set_completion_summary(summary)
 
     def finish_upload(self) -> None:
@@ -934,12 +974,20 @@ class RuntimeMixin:
         self._refresh_start_button_state()
         self._configure_stop_button(False)
         self.overall_progress.set(1.0)
-        self.overall_progress.configure(progress_color="#34C759")
         summary = self._build_completion_summary()
+        self.overall_progress.configure(
+            progress_color="#FFB340" if summary["save_error_count"] else "#34C759"
+        )
         self.lbl_eta.configure(text=summary["status_text"])
         self.add_activity(
             summary["status_text"],
-            "warning" if summary["failed_count"] or summary["cancelled_count"] else "success",
+            (
+                "warning"
+                if summary["failed_count"]
+                or summary["cancelled_count"]
+                or summary["save_error_count"]
+                else "success"
+            ),
         )
 
         if self.var_auto_copy.get() and self.clipboard_buffer:
@@ -982,7 +1030,13 @@ class RuntimeMixin:
             file_label = "file" if uploaded_count == 1 else "files"
             status_text = f"Upload complete: {uploaded_count} {file_label} uploaded."
 
+        save_errors = len(self._pending_output_saves)
+        if save_errors:
+            label = "batch" if save_errors == 1 else "batches"
+            status_text += f" Files still need saving for {save_errors} {label}."
+
         return {
+            "save_error_count": save_errors,
             "uploaded_count": uploaded_count,
             "failed_count": failed_count,
             "cancelled_count": cancelled_count,
@@ -1163,80 +1217,153 @@ class RuntimeMixin:
             self._skip_poster_for_group(group, "empty output")
             return
 
-        try:
-            from modules.file_handler import sanitize_filename
+        need_links_txt = bool(self.settings.get("save_links", False))
+        if svc == "imx.to" and self.var_imx_links.get():
+            need_links_txt = True
+        elif svc == config.PIXHOST_SERVICE_ID and self.var_pix_links.get():
+            need_links_txt = True
+        elif svc == "turboimagehost" and self.var_turbo_links.get():
+            need_links_txt = True
+        elif svc == "vipr.im" and self.var_vipr_links.get():
+            need_links_txt = True
 
-            safe_title = sanitize_filename(group.title) or "Batch"
-            ts = datetime.now().strftime("%Y%m%d_%H%M")
-            out_dir = getattr(self, "output_dir", "Output")
-            out_name = write_new_text_file(out_dir, f"{safe_title}_{ts}", ".txt", text)
-            out_stem = os.path.splitext(os.path.basename(out_name))[0]
-            self.current_output_files.append(out_name)
-            self.copyable_output_files.append(out_name)
-            self.log(f"Saved: {out_name}")
-            self.add_activity(f"Saved output: {os.path.basename(out_name)}.", "success")
+        safe_title = file_handler.sanitize_filename(group.title) or "Batch"
+        save = _OutputSave(
+            group=group,
+            run_files=self.current_output_files,
+            directory=getattr(self, "output_dir", "Output"),
+            history_directory=self.central_history_path,
+            stem=f"{safe_title}_{datetime.now():%Y%m%d_%H%M}",
+            text=text,
+            links="\n".join(r[0] for r in group_results) if need_links_txt else "",
+        )
+        self._write_output_files(save)
+        if not save.path:
+            self._skip_poster_for_group(group, "output could not be saved")
+            if group.selected_thread and group.selected_thread != "Do Not Post":
+                self.add_activity(
+                    f"Auto-post skipped for {group.title}. After saving, post it manually.",
+                    "warning",
+                )
+            return
 
-            # Queue for auto-posting if needed
-            tgt_thread = group.selected_thread
-            if tgt_thread and tgt_thread != "Do Not Post":
-                if self._upload_in_progress():
-                    not_queued = self.auto_poster.queue_post(
-                        group.batch_index,
-                        text,
-                        tgt_thread,
-                        batch_name=self._batch_display_name(group),
-                    )
-                    if not_queued:
-                        self.add_activity(
-                            f'ViperGirls post for "{self._batch_display_name(group)}" '
-                            f"was not queued: {not_queued}.",
-                            "warning",
-                        )
-                    else:
-                        message, level = self._vipergirls_queue_activity(group, tgt_thread)
-                        self.add_activity(message, level)
-                else:
-                    # The poster runs only for an upload session; a post queued
-                    # now would wait unseen for the next one.
+        # Only the first attempt can post. A failed history or links write
+        # must never cause the same text to be submitted a second time.
+        tgt_thread = group.selected_thread
+        if tgt_thread and tgt_thread != "Do Not Post":
+            if self._upload_in_progress():
+                not_queued = self.auto_poster.queue_post(
+                    group.batch_index,
+                    text,
+                    tgt_thread,
+                    batch_name=self._batch_display_name(group),
+                )
+                if not_queued:
                     self.add_activity(
-                        f'Output for "{self._batch_display_name(group)}" was not posted to '
-                        f'"{tgt_thread}": the upload had already finished. '
-                        "Use Schedule Post or post it manually.",
+                        f'ViperGirls post for "{self._batch_display_name(group)}" '
+                        f"was not queued: {not_queued}.",
                         "warning",
                     )
+                else:
+                    message, level = self._vipergirls_queue_activity(group, tgt_thread)
+                    self.add_activity(message, level)
+            else:
+                # The poster runs only for an upload session; a post queued
+                # now would wait unseen for the next one.
+                self.add_activity(
+                    f'Output for "{self._batch_display_name(group)}" was not posted to '
+                    f'"{tgt_thread}": the upload had already finished. '
+                    "Use Schedule Post or post it manually.",
+                    "warning",
+                )
 
-            write_new_text_file(self.central_history_path, out_stem, ".txt", text)
+    def _record_saved_output(self, save: _OutputSave) -> None:
+        name = os.path.basename(save.path)
+        if save.report:
+            self.log(f"Saved failed batch report: {save.path}")
+            self.add_activity(f"Saved failed batch report: {name}.", "warning")
+        else:
+            self.log(f"Saved: {save.path}")
+            self.add_activity(f"Saved output: {name}.", "success")
 
-            self.lbl_eta.configure(text=f"Saved: {os.path.basename(out_name)}")
-            self.btn_open.configure(state="normal")
-            if self.var_auto_copy.get():
-                self.clipboard_buffer.append(text)
-                try:
-                    pyperclip.copy("\n\n".join(self.clipboard_buffer))
-                    self.add_activity("Copied output to clipboard.", "success")
-                except (OSError, pyperclip.PyperclipException) as e:
-                    logger.warning(f"Could not copy to clipboard: {e}")
-                    self.add_activity("Could not copy output to clipboard.", "warning")
+        # Recovering an older run via the File menu must not include its
+        # text in the current run's Copy Output or Schedule for Later actions.
+        if save.run_files is not self.current_output_files:
+            return
+        self.current_output_files.append(save.path)
+        self.btn_open.configure(state="normal")
+        if save.report:
+            return
+        self.lbl_eta.configure(text=f"Saved: {name}")
+        self.copyable_output_files.append(save.path)
+        if self.var_auto_copy.get():
+            self.clipboard_buffer.append(save.text)
+            try:
+                pyperclip.copy("\n\n".join(self.clipboard_buffer))
+                copied = True
+                self.add_activity("Copied output to clipboard.", "success")
+            except (OSError, pyperclip.PyperclipException) as exc:
+                copied = False
+                logger.warning(f"Could not copy to clipboard: {exc}")
+                self.add_activity("Could not copy output to clipboard.", "warning")
+            if self.current_completion_summary:
+                self.current_completion_summary["copied_to_clipboard"] = copied
 
-            need_links_txt = bool(self.settings.get("save_links", False))
-            if svc == "imx.to" and self.var_imx_links.get():
-                need_links_txt = True
-            elif svc == config.PIXHOST_SERVICE_ID and self.var_pix_links.get():
-                need_links_txt = True
-            elif svc == "turboimagehost" and self.var_turbo_links.get():
-                need_links_txt = True
-            elif svc == "vipr.im" and self.var_vipr_links.get():
-                need_links_txt = True
+    def _write_output_files(self, save: _OutputSave) -> None:
+        """Write only missing files. A retry never re-renders, uploads or posts."""
+        tail = "_FAILED.txt" if save.report else ".txt"
+        part = "batch report" if save.report else "output"
+        try:
+            if not save.path:
+                save.path = write_new_text_file(save.directory, save.stem, tail, save.text)
+                name = os.path.basename(save.path)
+                save.stem = name[: -len(tail)]
+                self._record_saved_output(save)
 
-            if need_links_txt:
-                raw_links = "\n".join([r[0] for r in group_results])
-                links_name = write_new_text_file(out_dir, f"{out_stem}_links", ".txt", raw_links)
-                self.log(f"Saved Links: {links_name}")
+            if save.history_directory:
+                part = "history"
+                write_new_text_file(save.history_directory, save.stem, tail, save.text)
+                save.history_directory = ""
+            if save.links:
+                part = "links"
+                links_name = write_new_text_file(
+                    save.directory, save.stem, "_links.txt", save.links
+                )
+                save.links = ""
                 self.add_activity(f"Saved links file: {os.path.basename(links_name)}.", "success")
+        except (OSError, UnicodeError) as exc:
+            if save not in self._pending_output_saves:
+                self._pending_output_saves.append(save)
+            if save.run_files is self.current_output_files and save.group in self.groups:
+                save.group.lbl_counts.configure(text="(Save failed)", text_color="#FFB340")
+            message = f"Error writing {part} for {save.group.title}: {exc}"
+            self.log(message)
+            self.add_activity(message, "error")
+            return
 
-        except Exception as e:
-            self.log(f"Error writing output: {e}")
-            self.add_activity(f"Error writing output: {e}", "error")
+        if save in self._pending_output_saves:
+            self._pending_output_saves.remove(save)
+            if (
+                save.run_files is self.current_output_files
+                and save.group in self.groups
+                and save.group.is_completed
+            ):
+                save.group.mark_complete()
+            self.add_activity(f"Saved remaining files for {save.group.title}.", "success")
+
+    def _retry_output_saves(self, group=None) -> None:
+        if self._upload_in_progress():
+            self.add_activity("Wait for the upload to finish before retrying saves.", "warning")
+            return
+        if not self._pending_output_saves:
+            self.add_activity("There are no failed saves to retry.")
+            return
+        for save in list(self._pending_output_saves):
+            if group is None or save.group is group:
+                self._write_output_files(save)
+        if not self._pending_output_saves:
+            self.overall_progress.configure(progress_color="#34C759")
+        self._show_outputs_in_completion_summary()
 
     def _output_template_for_group(self, group) -> str:
         """The group's template, or the default when it was renamed or deleted."""
@@ -1324,19 +1451,16 @@ class RuntimeMixin:
                 lines.append(f"  Path: {fp}")
 
             text = "\n".join(lines) + "\n"
-            out_name = write_new_text_file(out_dir, f"{safe_title}_{ts}", "_FAILED.txt", text)
-            self.current_output_files.append(out_name)
-
-            history_dir = getattr(self, "central_history_path", "")
-            if history_dir:
-                report_stem = os.path.basename(out_name)[: -len("_FAILED.txt")]
-                write_new_text_file(history_dir, report_stem, "_FAILED.txt", text)
-
-            self.btn_open.configure(state="normal")
-            self.log(f"Saved failed batch report: {out_name}")
-            self.add_activity(
-                f"Saved failed batch report: {os.path.basename(out_name)}.",
-                "warning",
+            self._write_output_files(
+                _OutputSave(
+                    group=group,
+                    run_files=self.current_output_files,
+                    directory=out_dir,
+                    history_directory=getattr(self, "central_history_path", ""),
+                    stem=f"{safe_title}_{ts}",
+                    text=text,
+                    report=True,
+                )
             )
         except Exception as e:
             self.log(f"Error writing failed batch report: {e}")
@@ -1368,6 +1492,9 @@ class RuntimeMixin:
                 "Wait for the current upload to finish before retrying failed files.", "warning"
             )
             return
+        if self._import_in_progress():
+            self.add_activity("Wait for the import to finish before retrying.", "warning")
+            return
         cnt = 0
         with self.lock:
             for w in self.file_widgets.values():
@@ -1380,7 +1507,19 @@ class RuntimeMixin:
         else:
             self.add_activity("No failed files to retry.", "warning")
 
+    def _confirm_discard_unsaved_output(self, action: str) -> bool:
+        if not self._pending_output_saves:
+            return True
+        return messagebox.askyesno(
+            "Unsaved Output",
+            f"{action} and discard unsaved files?\n\n"
+            "Choose No to keep them and use File > Retry Failed Saves.",
+            default="no",
+        )
+
     def clear_list(self) -> None:
+        if not self._confirm_discard_unsaved_output("Clear the list"):
+            return
         if self.is_uploading and not self._finalizing:
             # Cancel exactly as Stop does: the sidecar aborts the batch and the
             # auto-poster stops. finish_upload will never run for the cleared
@@ -1398,6 +1537,7 @@ class RuntimeMixin:
         self.group_counter = 0
         self.current_output_files = []
         self.copyable_output_files = []
+        self._pending_output_saves.clear()
         self.clipboard_buffer = []
         self.upload_run_files = set()
         for grp in self.groups:

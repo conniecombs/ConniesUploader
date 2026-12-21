@@ -346,7 +346,7 @@ def _backup_corrupt_threads_file(exc: Exception) -> None:
 
 
 @_locked
-def load_saved_threads() -> Dict[str, Dict[str, object]]:
+def load_saved_threads(*, strict: bool = False) -> Dict[str, Dict[str, object]]:
     """Load and migrate saved ViperGirls posting targets."""
     if not os.path.exists(THREADS_FILE):
         return {}
@@ -356,10 +356,14 @@ def load_saved_threads() -> Dict[str, Dict[str, object]]:
             raw_data = json.load(f)
     except Exception as exc:
         _backup_corrupt_threads_file(exc)
+        if strict:
+            raise ThreadTargetError("Could not read saved targets. No changes were saved.") from exc
         return {}
 
     if not isinstance(raw_data, dict):
         _backup_corrupt_threads_file(ValueError("saved thread data is not a JSON object"))
+        if strict:
+            raise ThreadTargetError("Invalid saved targets. No changes were saved.")
         return {}
 
     migrated: Dict[str, Dict[str, object]] = {}
@@ -387,6 +391,40 @@ def save_saved_threads(saved_threads: Dict[str, Dict[str, object]]) -> None:
     """Atomically save normalized ViperGirls posting targets."""
     os.makedirs(_USER_DATA_DIR, exist_ok=True)
     _atomic_write_json(THREADS_FILE, saved_threads)
+
+
+@_locked
+def merge_saved_threads(
+    snapshot: Dict[str, Dict[str, object]], updated: Dict[str, Dict[str, object]]
+) -> Dict[str, Dict[str, object]]:
+    """Apply only edits made since this window's snapshot, or reject the whole edit."""
+    current = load_saved_threads(strict=True)
+    for name in dict.fromkeys((*snapshot, *updated)):
+        before = snapshot.get(name)
+        after = updated.get(name)
+        if before == after:
+            continue
+        latest = current.get(name)
+        if latest != before:
+            # Posting updates last_used_at independently of the target editor.
+            if (
+                latest
+                and before
+                and after
+                and latest["thread_id"] == after["thread_id"]
+                and latest == {**before, "last_used_at": latest["last_used_at"]}
+            ):
+                after = {**after, "last_used_at": latest["last_used_at"]}
+            else:
+                raise ThreadTargetError(
+                    f"'{name}' changed since it was loaded. Refresh the list and reopen the target."
+                )
+        if after is None:
+            del current[name]
+        else:
+            current[name] = after
+    save_saved_threads(current)
+    return current
 
 
 def validate_saved_thread_record(name: str, record: object) -> List[str]:
@@ -627,7 +665,7 @@ def _canonical_scheduled_post(entry: Dict[str, Any]) -> Dict[str, str]:
     thread_id = extract_thread_id(str(entry.get("thread_id") or "")) or ""
     scheduled_time = str(entry.get("scheduled_time") or "")
     status = str(entry.get("status") or "pending").strip().lower() or "pending"
-    if status not in {"pending", "posted", "failed"}:
+    if status not in {"pending", "unconfirmed", "posted", "failed"}:
         status = "pending"
     return {
         "id": str(entry.get("id") or ""),
@@ -698,32 +736,14 @@ def cancel_scheduled_post(post_id: str) -> bool:
 
 @_locked
 def set_scheduled_post_status(
-    post_id: str, status: str, error: str = ""
+    post_id: str, status: str, error: str = "", *, expected: Optional[Dict[str, str]] = None
 ) -> Optional[Dict[str, str]]:
-    """Update one scheduled post on disk and return it, or None if unknown."""
+    """Update one post atomically, skipping removed or replaced snapshots."""
     clean_id = str(post_id or "").strip()
     posts = load_scheduled_posts()
-    updated = _update_scheduled_post_status(posts, clean_id, status, error)
-    match = next((item for item in updated if item.get("id") == clean_id), None)
-    if match is None:
+    match = next((item for item in posts if item.get("id") == clean_id), None)
+    if match is None or (expected is not None and match != expected):
         return None
-    save_scheduled_posts(updated)
+    match.update(status=status, error=error)
+    save_scheduled_posts(posts)
     return match
-
-
-def _update_scheduled_post_status(
-    posts: List[Dict[str, str]],
-    post_id: str,
-    status: str,
-    error: str = "",
-) -> List[Dict[str, str]]:
-    updated = []
-    for post in posts:
-        if post.get("id") == post_id:
-            item = dict(post)
-            item["status"] = status
-            item["error"] = error
-            updated.append(item)
-        else:
-            updated.append(post)
-    return updated

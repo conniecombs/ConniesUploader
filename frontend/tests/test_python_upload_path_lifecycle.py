@@ -173,6 +173,66 @@ def test_stop_alone_still_ends_the_batchs_files(env):
     assert wait_until(lambda: statuses(progress, "/s/2.jpg") == ["Cancelled"])
 
 
+def test_delayed_local_stop_cannot_cancel_the_next_batch(env, monkeypatch):
+    um, bridge, progress, results, cancel, _plugin = env
+    old = Group("Old", ["old.jpg", "again.jpg"])
+    um.start_batch({old: old.files}, CFG, CREDS)
+    um.dispatch_thread.join(3)
+    assert um.active_files == set(old.files)
+
+    # Keep the unreachable-sidecar fallback from running until the next
+    # dispatch has registered its jobs. No dependence on thread scheduling.
+    deferred = []
+    with monkeypatch.context() as delayed:
+        delayed.setattr(threading.Thread, "start", lambda worker: deferred.append(worker))
+        bridge.available = False
+        cancel.set()
+        um.cancel_batch()
+    [worker] = deferred
+    bridge.available = True
+    bridge.generation += 1
+    cancel.clear()
+    new = Group("New", ["again.jpg", "new.jpg"])
+    batch_id = um.start_batch({new: new.files}, CFG, CREDS)
+    um.dispatch_thread.join(3)
+    job = bridge.jobs()[-1]
+    assert job["batch_id"] == batch_id
+    worker.run()
+
+    assert um.active_files == set(new.files)
+    assert job["id"] in um._job_files
+    assert not um._session_jobs[job["id"]].dead
+    assert progress.empty() and results.empty()
+    for fp in new.files:
+        um._handle_event(raw_result(job["id"], fp))
+    assert wait_until(lambda: all(statuses(progress, fp) == ["Done"] for fp in new.files))
+
+
+def test_cancel_already_waiting_to_deliver_keeps_its_original_generation(env, monkeypatch):
+    um, bridge, progress, results, cancel, _plugin = env
+    group = Group("Set", ["again.jpg"])
+    um.start_batch({group: group.files}, CFG, CREDS, result_queue=results, ui_generation=1)
+    um.dispatch_thread.join(3)
+    assert um.active_files == {"again.jpg"}
+    pending = []
+    deliver = um._deliver
+    monkeypatch.setattr(um, "_deliver", pending.extend)
+    bridge.available = False
+    cancel.set()
+    um.cancel_batch()
+    assert wait_until(lambda: len(pending) == 2)
+
+    bridge.available = True
+    cancel.clear()
+    new_results = queue.Queue()
+    um.start_batch({group: group.files}, CFG, CREDS, result_queue=new_results, ui_generation=2)
+    um.dispatch_thread.join(3)
+    deliver(pending)
+    assert progress.get_nowait() == ("status", "again.jpg", "Cancelled", 1)
+    assert new_results.empty()
+    assert um.active_files == {"again.jpg"}
+
+
 def test_parsed_results_give_up_on_a_result_queue_a_new_upload_replaced(env):
     um, bridge, _progress, _results, _cancel, _plugin = env
     full = queue.Queue(maxsize=1)

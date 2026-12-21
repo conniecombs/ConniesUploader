@@ -4,6 +4,7 @@
 import datetime
 import json
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
@@ -399,6 +400,97 @@ def test_mark_thread_target_used_updates_saved_target(tmp_path, monkeypatch):
 
     assert updated["last_used_at"] == "2026-06-21T10:00:00+00:00"
     assert saved["Target"]["last_used_at"] == "2026-06-21T10:00:00+00:00"
+
+
+@pytest.mark.unit
+def test_target_windows_keep_independent_edits(tmp_path, monkeypatch):
+    point_viper_storage(monkeypatch, tmp_path)
+    windows = [Mock(saved_threads=viper_storage.load_saved_threads()) for _ in range(2)]
+    for window, name, number in zip(windows, ("First", "Second"), ("12345", "12346")):
+        window._find_duplicate_thread_id.return_value = None
+        record = viper_storage.normalize_thread_record(name, number)
+        viper_ui.ViperToolsWindow._apply_saved_target(window, name, record, name, None)
+
+    assert set(viper_storage.load_saved_threads()) == {"First", "Second"}
+    assert set(windows[1].saved_threads) == {"First", "Second"}
+
+
+@pytest.mark.unit
+def test_target_merge_preserves_usage_and_rejects_conflicting_batch(tmp_path, monkeypatch):
+    point_viper_storage(monkeypatch, tmp_path)
+    target = viper_storage.normalize_thread_record("Target", "12345")
+    snapshot = {"Target": target}
+    viper_storage.save_saved_threads(snapshot)
+    viper_storage.mark_thread_target_used("Target", "2026-06-30T20:00:00+00:00")
+    edited = viper_storage.merge_saved_threads(snapshot, {"Target": {**target, "notes": "new"}})
+    assert edited["Target"]["notes"] == "new"
+    assert edited["Target"]["last_used_at"] == "2026-06-30T20:00:00+00:00"
+
+    with pytest.raises(viper_storage.ThreadTargetError, match="changed"):
+        viper_storage.merge_saved_threads(snapshot, {"Renamed": target})
+    assert viper_storage.load_saved_threads() == edited
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("bulk", [True, False])
+def test_target_deletion_rejects_a_changed_record(tmp_path, monkeypatch, bulk):
+    point_viper_storage(monkeypatch, tmp_path)
+    target = viper_storage.normalize_thread_record("Target", "12345")
+    window = Mock(saved_threads={"Target": target}, editing_name=None)
+    window._selected_target_names.return_value = ["Target"]
+    changed = {"Target": {**target, "notes": "changed in another window"}}
+
+    def confirm(*args):
+        viper_storage.save_saved_threads(changed)
+        window.saved_threads = viper_storage.load_saved_threads()
+        return True
+
+    monkeypatch.setattr(viper_ui.messagebox, "askyesno", confirm)
+    error = Mock()
+    monkeypatch.setattr(viper_ui.messagebox, "showerror", error)
+    if bulk:
+        viper_ui.ViperToolsWindow.bulk_delete_selected(window)
+    else:
+        viper_ui.ViperToolsWindow.delete_thread(window, "Target")
+    error.assert_called_once()
+    assert viper_storage.load_saved_threads() == changed
+
+
+@pytest.mark.unit
+def test_target_import_keeps_newer_additions(tmp_path, monkeypatch):
+    point_viper_storage(monkeypatch, tmp_path)
+    window = Mock(saved_threads={})
+    window._duplicate_names_in_import.return_value = []
+    added = viper_storage.normalize_thread_record("Added", "12346")
+    viper_storage.save_saved_threads({"Added": added})
+    import_path = tmp_path / "import.json"
+    import_path.write_text(json.dumps({"Imported": "12345"}), encoding="utf-8")
+    monkeypatch.setattr(viper_ui.filedialog, "askopenfilename", lambda **kwargs: str(import_path))
+    monkeypatch.setattr(viper_ui.messagebox, "showinfo", Mock())
+    viper_ui.ViperToolsWindow.import_targets(window)
+    assert set(viper_storage.load_saved_threads()) == {"Added", "Imported"}
+
+
+@pytest.mark.unit
+def test_refresh_names_keeps_targets_added_while_fetching(tmp_path, monkeypatch):
+    point_viper_storage(monkeypatch, tmp_path)
+    target = viper_storage.normalize_thread_record("Old", "12345")
+    added = viper_storage.normalize_thread_record("Added", "12346")
+    viper_storage.save_saved_threads({"Old": target})
+    window = Mock(saved_threads=viper_storage.load_saved_threads(), editing_name=None)
+    window.expanded_targets = {}
+    window._selected_target_names.return_value = ["Old"]
+    window._run_in_background.side_effect = lambda work, done: done(work())
+    monkeypatch.setattr(viper_ui.messagebox, "showinfo", Mock())
+
+    def fetch_title(*args, **kwargs):
+        viper_storage.save_saved_threads({"Old": target, "Added": added})
+        window.saved_threads = viper_storage.load_saved_threads()
+        return "Renamed", target, "Renamed"
+
+    monkeypatch.setattr(viper_client, "build_site_named_thread_record", fetch_title)
+    viper_ui.ViperToolsWindow.refresh_target_names(window)
+    assert viper_storage.load_saved_threads() == {"Renamed": target, "Added": added}
 
 
 @pytest.mark.unit
@@ -810,6 +902,103 @@ def test_scheduler_does_not_clobber_posts_added_mid_run(tmp_path, monkeypatch):
     posts = {post["id"]: post for post in viper_storage.load_scheduled_posts()}
     assert posts["post-1"]["status"] == "posted"
     assert posts["post-2"]["status"] == "pending"
+
+
+@pytest.fixture
+def due_scheduler(tmp_path, monkeypatch):
+    point_viper_storage(monkeypatch, tmp_path)
+    for post_id in ("A", "B"):
+        viper_storage.add_scheduled_post(
+            {
+                "id": post_id,
+                "thread_id": "12345",
+                "message": post_id,
+                "scheduled_time": "2026-06-30T20:00:00+00:00",
+            }
+        )
+    api = Mock()
+    api.login.return_value = True
+    monkeypatch.setattr(viper_client, "ViperGirlsAPI", lambda: api)
+    scheduler = viper_client.ViperGirlsPostScheduler({"vg_user": "u", "vg_pass": "p"})
+    return scheduler, api, datetime.datetime(2026, 6, 30, 20, 1, tzinfo=datetime.timezone.utc)
+
+
+@pytest.mark.unit
+def test_scheduled_window_refreshes_when_a_send_has_already_started(monkeypatch):
+    from modules.ui import scheduled_posts_window as view
+
+    window = Mock()
+    window.api.cancel_scheduled_post.return_value = False
+    dialogs = Mock()
+    dialogs.askyesno.return_value = True
+    monkeypatch.setattr(view, "messagebox", dialogs)
+    view.ScheduledPostsWindow._cancel_post(window, "already-sending")
+    window.refresh.assert_called_once()
+    dialogs.showwarning.assert_called_once()
+
+
+@pytest.mark.unit
+def test_scheduler_honors_cancellation_until_submission(due_scheduler):
+    scheduler, api, now = due_scheduler
+    cancelled = []
+
+    def send(thread_id, message):
+        cancelled.append(viper_storage.cancel_scheduled_post("A"))
+        cancelled.append(viper_storage.cancel_scheduled_post("B"))
+        return True
+
+    api.post_reply.side_effect = send
+    scheduler.process_due_posts(now)
+    assert cancelled == [False, True]
+    api.post_reply.assert_called_once_with("12345", "A")
+    assert [post["status"] for post in viper_storage.load_scheduled_posts()] == ["posted"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("logged_in", [True, False])
+def test_scheduler_skips_replaced_posts_after_login(due_scheduler, logged_in):
+    scheduler, api, now = due_scheduler
+    original, _ = viper_storage.load_scheduled_posts()
+
+    def login(user, password):
+        viper_storage.add_scheduled_post({**original, "message": "new"})
+        return logged_in
+
+    api.login.side_effect = login
+    scheduler.process_due_posts(now)
+    if logged_in:
+        api.post_reply.assert_called_once_with("12345", "B")
+    else:
+        api.post_reply.assert_not_called()
+    posts = {post["id"]: post for post in viper_storage.load_scheduled_posts()}
+    assert posts["A"] == {**original, "message": "new"}
+
+
+@pytest.mark.unit
+def test_scheduler_stop_leaves_unsent_posts_pending(due_scheduler):
+    scheduler, api, now = due_scheduler
+
+    def send(thread_id, message):
+        scheduler.stop()
+        return True
+
+    api.post_reply.side_effect = send
+    scheduler.process_due_posts(now)
+    api.post_reply.assert_called_once_with("12345", "A")
+    statuses = [post["status"] for post in viper_storage.load_scheduled_posts()]
+    assert statuses == ["posted", "pending"]
+
+
+@pytest.mark.unit
+def test_scheduler_does_not_retry_interrupted_submissions(due_scheduler):
+    scheduler, api, now = due_scheduler
+    viper_storage.cancel_scheduled_post("B")
+    api.post_reply.side_effect = KeyboardInterrupt
+    with pytest.raises(KeyboardInterrupt):
+        scheduler.process_due_posts(now)
+    assert viper_storage.load_scheduled_posts()[0]["status"] == "unconfirmed"
+    scheduler.process_due_posts(now)
+    api.post_reply.assert_called_once_with("12345", "A")
 
 
 @pytest.mark.unit
