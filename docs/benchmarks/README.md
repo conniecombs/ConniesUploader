@@ -26,6 +26,12 @@ app's queues using fake widgets from the frontend tests. It covers single groups
 25, 500 and 1,000 files, plus 1,000 files split across 20 groups. It checks that every
 file finishes and each group triggers exactly one successful output callback.
 
+### 4. Tk and PySide6 queues (`benchmarks/ui_compare`)
+
+The [queue comparison and migration decision](UI_COMPARISON.md) covers real
+widgets, synthetic input delay, memory and frozen startup. It includes
+instructions for the optional offline Qt demo and a separate test environment.
+
 ## Running Benchmarks
 
 Run from the repository root with the dependencies in `frontend/requirements.txt` installed.

@@ -1,0 +1,4 @@
+# Install alongside frontend/requirements.txt in a disposable environment.
+PySide6-Essentials==6.12.1
+pytest-qt==4.5.0
+psutil==7.2.2

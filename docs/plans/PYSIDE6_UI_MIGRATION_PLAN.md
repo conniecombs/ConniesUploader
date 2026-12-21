@@ -3,6 +3,9 @@
 **Status — proposal for evaluation.** The prototype will inform whether to
 schedule a migration. The later phases describe a possible sequence.
 
+See the [queue prototype results and decision](../benchmarks/UI_COMPARISON.md)
+for the local comparison with the revised Tk queue on `WorkingBranch`.
+
 The proposal was first drafted on December 1, 2026. Use `main` as the
 reference for behavior and measure its current Tk implementation alongside
 the prototype. This revision reviewed `main` at `a70f977`, after v3.2.0
