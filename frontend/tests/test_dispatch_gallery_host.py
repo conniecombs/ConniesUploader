@@ -70,14 +70,12 @@ def test_gallery_assigned_for_the_same_host_is_sent(manager):
 
 
 def test_output_and_preflight_ignore_a_gallery_for_another_host():
-    from modules.ui.main_window import UploaderApp
-    from tests.app_factory import make_app
+    from modules.upload_galleries import gallery_for_group
 
-    app = make_app()
     group = Group("Set", ["/set/a.jpg"], gallery_id="IMXGAL1", gallery_service="imx.to")
-    gallery = UploaderApp._gallery_for_group(app, group, "turboimagehost", {})
+    gallery = gallery_for_group(group, "turboimagehost", {})
     assert not gallery or gallery.get("id") != "IMXGAL1"
-    same = UploaderApp._gallery_for_group(app, group, "imx.to", {})
+    same = gallery_for_group(group, "imx.to", {})
     assert same and same["id"] == "IMXGAL1"
 
 

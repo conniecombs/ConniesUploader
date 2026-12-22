@@ -9,11 +9,11 @@ cd /d "%SCRIPT_DIR%" || exit /b 1
 title Connie's Uploader - Build Tool
 
 set "APP_NAME=ConniesUploader"
-set "VERSION=3.2.0"
+set "VERSION=4.0.0"
 set "TOOLS_DIR=%SCRIPT_DIR%.build-tools"
 set "LOCAL_GO=%TOOLS_DIR%\go\bin\go.exe"
 
-REM requirements.txt pins pyinstaller==6.11.1, which supports Python <3.14.
+REM Supported versions for the Windows build environment.
 set "PYTHON_MIN_MINOR=11"
 set "PYTHON_MAX_MINOR=13"
 set "PYTHON_INSTALL_VERSION=3.11.9"
@@ -100,7 +100,7 @@ if exist "%SCRIPT_DIR%uploader.exe" del /q "%SCRIPT_DIR%uploader.exe"
 if exist "%SCRIPT_DIR%dist\%APP_NAME%.exe" del /q "%SCRIPT_DIR%dist\%APP_NAME%.exe"
 
 REM --- Check/Install Python ---
-echo [1/6] Checking Python...
+echo [1/4] Checking Python...
 call :find_python
 if errorlevel 1 (
     echo       - No compatible Python found. Need Python 3.%PYTHON_MIN_MINOR% through 3.%PYTHON_MAX_MINOR%.
@@ -119,7 +119,7 @@ echo       - Found %PYTHON_VERSION% at "%PYTHON_EXE%"
 echo.
 
 REM --- Check/Install Go ---
-echo [2/6] Checking Go...
+echo [2/4] Checking Go...
 call :find_go
 if errorlevel 1 (
     echo       - No compatible Go found. Need Go %GO_INSTALL_VERSION% or newer.
@@ -137,50 +137,11 @@ for /f "delims=" %%V in ('"%GO_EXE%" version 2^>^&1') do set "GO_VERSION=%%V"
 echo       - Found %GO_VERSION% at "%GO_EXE%"
 echo.
 
-REM --- Build Go Sidecar ---
-echo [3/6] Building Go sidecar...
-pushd backend
-if not exist "go.mod" (
-    echo [ERROR] go.mod not found in backend!
-    popd
-    exit /b 1
-)
-if not exist "main.go" (
-    echo [ERROR] main.go not found in backend!
-    popd
-    exit /b 1
-)
-
-"%GO_EXE%" mod download
-if errorlevel 1 (
-    echo [ERROR] go mod download failed!
-    popd
-    exit /b 1
-)
-
-set "GOOS=windows"
-if "%ARCH%"=="32" (
-    set "GOARCH=386"
-) else (
-    set "GOARCH=amd64"
-)
-
-"%GO_EXE%" build -ldflags="-s -w" -o "..\uploader.exe" .
-if errorlevel 1 (
-    echo [ERROR] Go build failed!
-    popd
-    exit /b 1
-)
-popd
-if not exist "%SCRIPT_DIR%uploader.exe" (
-    echo [ERROR] Go build did not create uploader.exe!
-    exit /b 1
-)
-echo       - uploader.exe built successfully
-echo.
+REM Use the selected portable toolchain even when a different Go is on PATH.
+for %%G in ("%GO_EXE%") do set "PATH=%%~dpG;%PATH%"
 
 REM --- Setup Python Environment ---
-echo [4/6] Setting up Python environment...
+echo [3/4] Setting up Python environment...
 if not exist "%SCRIPT_DIR%frontend\requirements.txt" (
     echo [ERROR] frontend\requirements.txt not found!
     exit /b 1
@@ -234,108 +195,19 @@ if errorlevel 1 (
 )
 echo.
 
-REM --- Build Final Executable ---
-echo [5/6] Building final executable...
-if not exist "%SCRIPT_DIR%uploader.exe" (
-    echo [ERROR] uploader.exe not found!
-    exit /b 1
-)
-if exist "%SCRIPT_DIR%dist\%APP_NAME%.exe" del /q "%SCRIPT_DIR%dist\%APP_NAME%.exe"
-
-cd frontend
-"%VENV_PYTHON%" -m PyInstaller --noconsole --onefile --clean --noupx --name "%APP_NAME%" ^
-    --icon "..\packaging\logo.ico" ^
-    --add-data "..\uploader.exe;." ^
-    --add-data "..\packaging\logo.ico;." ^
-    --additional-hooks-dir "..\packaging\pyinstaller_hooks" ^
-    --distpath "..\dist" ^
-    --workpath "..\build" ^
-    --specpath "..\packaging" ^
-    --collect-all tkinterdnd2 ^
-    --exclude-module modules.ui_qt --exclude-module PySide6 --exclude-module shiboken6 ^
-    --collect-submodules modules.plugins ^
-    --hidden-import modules.plugins.imx ^
-    --hidden-import modules.plugins.pixhost ^
-    --hidden-import modules.plugins.vipr ^
-    --hidden-import modules.plugins.turbo ^
-    --hidden-import modules.plugins.imagebam ^
-    --hidden-import modules.plugins.imgur ^
-    main.py
-
+REM --- Build and verify the same Qt-only package as CI ---
+echo [4/4] Building the Go sidecar and PySide6 application...
+"%VENV_PYTHON%" "%SCRIPT_DIR%scripts\maintenance\package_app.py"
 if errorlevel 1 (
-    cd ..
-    echo [ERROR] PyInstaller failed!
+    echo [ERROR] Packaging or verification failed!
     exit /b 1
 )
-cd ..
-if not exist "%SCRIPT_DIR%dist\%APP_NAME%.exe" (
+set "DIST_EXE=%SCRIPT_DIR%dist\%APP_NAME%.exe"
+if not exist "%DIST_EXE%" (
     echo [ERROR] Build failed! dist\%APP_NAME%.exe was not created.
     exit /b 1
 )
-echo.
-
-REM --- Verify Build ---
-echo [6/6] Verifying build...
-set "DIST_EXE=%SCRIPT_DIR%dist\%APP_NAME%.exe"
-for %%A in ("%DIST_EXE%") do set "DIST_SIZE=%%~zA"
-echo       - Final size: %DIST_SIZE% bytes
-
-set "ARCHIVE_LIST=%TEMP%\cu_archive_%RANDOM%%RANDOM%.txt"
-"%VENV_DIR%\Scripts\pyi-archive_viewer.exe" "%DIST_EXE%" <nul > "%ARCHIVE_LIST%" 2>nul
-if errorlevel 1 (
-    echo [ERROR] Could not inspect PyInstaller archive!
-    if exist "%ARCHIVE_LIST%" del /q "%ARCHIVE_LIST%"
-    exit /b 1
-)
-
-findstr /L /C:"uploader.exe" "%ARCHIVE_LIST%" >nul
-if errorlevel 1 (
-    echo [ERROR] uploader.exe was not bundled into %APP_NAME%.exe!
-    del /q "%ARCHIVE_LIST%"
-    exit /b 1
-)
-echo       - Go sidecar bundled
-
-findstr /I /L /C:"_tkinter.pyd" "%ARCHIVE_LIST%" >nul
-if errorlevel 1 (
-    echo [ERROR] Python Tkinter extension was not bundled!
-    del /q "%ARCHIVE_LIST%"
-    exit /b 1
-)
-findstr /I /L /C:"_tcl_data" "%ARCHIVE_LIST%" >nul
-if errorlevel 1 (
-    echo [ERROR] Tcl runtime data was not bundled!
-    del /q "%ARCHIVE_LIST%"
-    exit /b 1
-)
-findstr /I /L /C:"_tk_data" "%ARCHIVE_LIST%" >nul
-if errorlevel 1 (
-    echo [ERROR] Tk runtime data was not bundled!
-    del /q "%ARCHIVE_LIST%"
-    exit /b 1
-)
-findstr /I /L /C:"tcl86t.dll" "%ARCHIVE_LIST%" >nul
-if errorlevel 1 (
-    echo [ERROR] Tcl DLL was not bundled!
-    del /q "%ARCHIVE_LIST%"
-    exit /b 1
-)
-findstr /I /L /C:"tk86t.dll" "%ARCHIVE_LIST%" >nul
-if errorlevel 1 (
-    echo [ERROR] Tk DLL was not bundled!
-    del /q "%ARCHIVE_LIST%"
-    exit /b 1
-)
-echo       - Tkinter runtime bundled
-
-findstr /L /C:"tkinterdnd2" "%ARCHIVE_LIST%" >nul
-if errorlevel 1 (
-    echo [ERROR] tkinterdnd2 native assets were not bundled!
-    del /q "%ARCHIVE_LIST%"
-    exit /b 1
-)
-echo       - tkinterdnd2 assets bundled
-del /q "%ARCHIVE_LIST%"
+for %%A in ("%DIST_EXE%") do echo       - Final size: %%~zA bytes
 echo.
 
 echo ========================================================

@@ -1,6 +1,8 @@
+<img src="packaging/logo.png" alt="Connie’s Uploader icon" width="88" align="right">
+
 # Connie's Uploader
 
-![Current app build badge showing v3.2.0](https://img.shields.io/badge/app-v3.2.0-orange.svg)
+![Current app build badge showing v4.0.0](https://img.shields.io/badge/app-v4.0.0-5840d5.svg)
 ![Latest tagged release badge showing v3.2.0](https://img.shields.io/badge/latest%20release-v3.2.0-blue.svg)
 ![MIT License badge](https://img.shields.io/badge/license-MIT-green.svg)
 ![Supported platforms: Windows, Linux, and macOS](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey.svg)
@@ -10,61 +12,15 @@
 ![Go programming language version 1.26 or higher](https://img.shields.io/badge/Go-1.26+-00ADD8.svg)
 ![Python version 3.11 or higher required](https://img.shields.io/badge/Python-3.11+-3776AB.svg)
 
-Connie's Uploader is a desktop image-uploading tool with a CustomTkinter GUI and a Go sidecar for concurrent uploads. It supports batch uploads, gallery workflows, custom output templates, drag and drop, secure credential storage, ViperGirls posting workflows, and automated release builds for Windows, Linux, and macOS.
+Connie's Uploader is a desktop image-uploading tool with a PySide6 interface and a Go sidecar for concurrent uploads. It supports batch uploads, gallery workflows, custom output templates, drag and drop, secure credential storage, ViperGirls posting workflows, and automated release builds for Windows, Linux, and macOS.
 
-**Latest tagged release:** v3.2.0 "Reliable Uploads & Python-Owned Parsing" (November 20, 2026)
-
-**Current release branch:** `main`
+**Version 4.0.0** uses PySide6 throughout. See the [upgrade notes](docs/releases/RELEASE_NOTES_v4.0.0.md) for changes to settings and scheduled posts. The previous tagged release is [v3.2.0](docs/releases/RELEASE_NOTES_v3.2.0.md).
 
 ## Screenshots
 
-### Start With A Clear Drop Zone
+![Connie's Uploader 4.0 showing the image queue, cover choices, host settings and import report](docs/assets/screenshots/uploader-4.png)
 
-The main screen opens directly into the upload workflow. New users get a large drop zone, centered Add Files and Add Folder actions, and host readiness feedback before they start.
-
-![Connie's Uploader empty upload queue with Pixhost selected, ready status, and centered Add Files and Add Folder actions](docs/assets/screenshots/empty-drop-zone.png)
-
-### Organize Batches Automatically
-
-Folders become separate upload batches with visible thumbnails, per-batch output templates, post targets, progress, compact cover toggles, and selection-aware queue actions. Once files are present, the queue-level Add Files and Add Folder buttons move to the top toolbar.
-
-![Connie's Uploader upload queue showing two image batches with thumbnails, templates, post target selectors, cover toggles, and progress bars](docs/assets/screenshots/batched-upload-queue.png)
-
-### Keep Advanced Controls Out Of The Way
-
-Everyday settings stay visible, while Worker Count and Thread Limit live together in Advanced App Settings. The app enforces the displayed ranges so workers stay within `1-16` and upload thread limits stay within `1-10`.
-
-![Advanced App Settings expanded with Worker Count and Thread Limit controls above Pixhost upload settings](docs/assets/screenshots/advanced-app-settings.png)
-
-### Catch Problems Before Upload
-
-Import Checks and Upload Checks explain what needs attention inside the main window, with contextual actions for adding files, setting credentials, removing invalid files, opening problem folders, or retrying.
-
-![Import Checks and Upload Checks panels showing rejected files, preflight warnings, and fix buttons](docs/assets/screenshots/import-upload-checks.png)
-
-### Track Upload Activity
-
-The activity panel records the work as it happens: host readiness, queueing, active uploads, completed files, and progress. The `Hide` button keeps the panel hidden for the current session until `View > Show Activity` is selected, while new activity continues to be recorded in memory.
-
-![Connie's Uploader upload progress view with uploaded, uploading, and queued rows plus a visible activity timeline](docs/assets/screenshots/activity-progress.png)
-
-### Finish With Useful Next Actions
-
-Completion summaries show uploaded and failed counts, generated output files, clipboard status, and next-step actions such as Open Folder, Copy Output, and Retry Failed.
-
-![Upload completion summary showing uploaded and failed counts, generated files, clipboard status, and retry actions](docs/assets/screenshots/completion-summary.png)
-
-### Customize Output Templates
-
-The Template Editor lets users build BBCode, Markdown, HTML, ViperGirls posting, and custom output formats with built-in template categories, search, import/export, validation, duplicate/rename/delete actions, categorized placeholders, nested conditionals, custom `[for image]` loops, and previews that include rendered output plus raw generated text.
-
-![Template Editor with template search, duplicate rename delete import export actions, categorized image placeholders including Cover{s}, editable template text, preview, copy preview, restore, save, and save-as-new controls](docs/assets/screenshots/template-editor-v140.png)
-
-### Manage Galleries With Clear State
-
-The Gallery Manager can refresh host galleries, search and sort results, pin frequently used galleries, copy IDs or URLs, open known gallery links, assign a selected gallery to uploads, and fall back to clearly labeled cached results when a live refresh fails.
-
-![Gallery Manager showing searchable galleries, pinned state, cache status, and copy/open/select actions](docs/assets/screenshots/gallery-manager.png)
+Choose a destination, add files or folders, and use **Check upload** before sending anything. Open **Batch options** to choose a template or posting target for selected batches. Use **F6** to move between the queue, reports and settings.
 
 ## Features
 
@@ -91,6 +47,14 @@ The active upload plugins are:
 - `vipr.im`
 
 ## Latest Changelog
+
+### v4.0.0 - PySide6 desktop
+
+- PySide6 is the only desktop interface. The new Connie’s C icon identifies the app and tray.
+- Large queues use a tree view with thumbnails, keyboard controls and per-batch options.
+- Existing profiles and keyring names are preserved. Scheduled posting is off at each launch.
+
+See the [4.0.0 notes](docs/releases/RELEASE_NOTES_v4.0.0.md) and [desktop guide](docs/guides/DESKTOP.md).
 
 ### v3.2.0 - Reliable Uploads & Python-Owned Parsing
 
@@ -253,15 +217,7 @@ Full history is available in [CHANGELOG.md](docs/CHANGELOG.md).
 
 ### Download a Release
 
-Download the latest release from [GitHub Releases](https://github.com/conniecombs/ConniesUploader/releases/tag/v3.2.0).
-
-Expected release artifacts:
-
-- `ConniesUploader-v3.2.0-windows-x64.zip`
-- `ConniesUploader-v3.2.0-linux-x64.tar.gz`
-- `ConniesUploader-v3.2.0-macos-arm64.zip`
-
-Each release artifact includes a SHA256 checksum.
+Check [GitHub Releases](https://github.com/conniecombs/ConniesUploader/releases) for published builds. Check the version before downloading. The instructions below describe the 4.0.0 source tree.
 
 ### Build from Source
 
@@ -329,44 +285,25 @@ pip install -r requirements.txt
 python main.py
 ```
 
-### Optional PySide6 interface
+### Standalone build
 
-Tk remains the default. For the Qt preview, follow the development steps
-above, then run these commands in the same `frontend` environment.
+With the Python requirements installed and Go available, run the following from the repository root. Use a fresh destination each time.
 
 ```console
-python -m pip install -r requirements-qt.txt
-python main.py --ui qt
+python scripts/maintenance/package_app.py --bundle-dir build/local-4
 ```
 
-**Start upload sends real files to the selected host.** To practice without
-sending files, use the [offline queue demo](docs/benchmarks/UI_COMPARISON.md).
-Qt's **Tools** menu includes template editing, gallery management, ViperGirls
-posting, scheduled posts and diagnostics. **Run scheduled posts** is off
-each time Qt opens. Enable it in only one running instance. Tk continues
-to run the scheduler automatically. See [Qt preview scope and testing](docs/guides/QT_PREVIEW.md)
-for settings, supported workflows and optional packaging. The
-[local beta audit](docs/benchmarks/QT_BETA.md) tracks readiness for the
-planned Qt-only 4.0.0 migration.
+The package contains the Qt application, Go uploader, six host plugins and the native platform driver. The build also produces a checksum and a component inventory. See [build troubleshooting](docs/guides/BUILD_TROUBLESHOOTING.md) for Linux desktop dependencies.
 
 ## Usage
 
-1. Set service credentials from `Tools > Set Credentials`.
-2. Choose an image host from the service dropdown.
-3. Add files or folders with `File > Add Files`, `File > Add Folder`, or drag and drop.
-4. Adjust gallery, thumbnail, thread, scheduling, and output settings as needed.
-5. Click `Start Upload`.
-6. Review generated output in `Output/` or the history directory.
+1. Choose an image host. Open **Tools → Host credentials** if the host needs a login.
+2. Choose a folder grouping mode and add or drop images. Use **Batch options** for templates and forum targets.
+3. Check the output folder, gallery and cover settings. **Check upload** validates the queue locally.
+4. **Start upload** sends real files to the selected host. Review the **Results** tab and copy or open the saved output.
+5. Use **Save preferences** to keep changes. **Tools → Run scheduled posts** starts the scheduler for this session and can publish overdue posts immediately.
 
-Additional tools are available from the application menus:
-
-- `Tools > Manage Galleries`
-- `Tools > Template Editor`
-- `Tools > ViperGirls Posting Targets`
-- `Tools > ViperGirls Posting History`
-- `Tools > Scheduled Posts`
-- `Tools > Install Context Menu` on Windows
-- `View > Show Activity`
+See the [desktop guide](docs/guides/DESKTOP.md) for shortcuts, galleries, templates, posting, recovery and Windows Explorer integration.
 
 ## Configuration and Data
 
@@ -388,7 +325,7 @@ Connie's Uploader uses a hybrid desktop architecture:
 
 - `frontend/` contains the Python GUI (`main.py`) and all `modules/`.
 - `backend/` contains the Go sidecar (`main.go`, `handlers.go`), along with the generic `core/` HTTP runner.
-- `packaging/` contains PyInstaller build assets and custom hooks.
+- `packaging/` contains the artwork, archive instructions and [PyInstaller recipe](packaging/desktop.spec) for platform icons and version information.
 - `logs/` is ignored for optional local diagnostics.
 - `scripts/maintenance/` contains repository cleanup and maintenance helpers.
 - `scripts/diagnostics/` contains local troubleshooting helpers that are not part of the app runtime.
@@ -396,7 +333,7 @@ Connie's Uploader uses a hybrid desktop architecture:
 
 Generated folders and runtime data are intentionally kept out of source control:
 
-- Build output: `build/`, `dist/`, `uploader`, `uploader.exe`, `packaging/ConniesUploader.spec`
+- Generated files include `build/`, `dist/`, `uploader` and `uploader.exe`.
 - Test output: `.coverage`, `htmlcov/`, `.pytest_cache/`
 - Local app data: `Output/`, legacy repo-local `user_settings.json` and `user_templates.json`, `~/.conniesuploader/*.json`, `~/.conniesuploader/history/`
 - Runtime diagnostics: `crash_log*.log`
@@ -421,7 +358,7 @@ Common commands:
 
 ```bash
 (cd backend && go test ./...)
-(cd frontend && pytest tests/ -v)
+(cd frontend && python -m pytest tests/ tests_qt/ -v)
 (cd frontend && flake8 main.py modules/ --max-line-length=120 --ignore=E501,W503 --exclude=__pycache__)
 ```
 
@@ -491,8 +428,7 @@ This project is licensed under the MIT License. See [LICENSE](LICENSE) for detai
 
 ## Acknowledgments
 
-- [CustomTkinter](https://github.com/TomSchimansky/CustomTkinter)
-- [tkinterdnd2](https://github.com/pmgagne/tkinterdnd2)
+- [Qt for Python](https://doc.qt.io/qtforpython-6/)
 - [goquery](https://github.com/PuerkitoBio/goquery)
 - [loguru](https://github.com/Delgan/loguru)
 - [logrus](https://github.com/sirupsen/logrus)

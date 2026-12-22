@@ -1,3 +1,0 @@
-# Optional Qt frontend. Standard installs continue to use requirements.txt.
--r requirements.txt
-PySide6-Essentials==6.12.1

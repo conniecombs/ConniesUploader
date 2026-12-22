@@ -1,3 +1,2 @@
--r ../../frontend/requirements-qt.txt
-pytest-qt==4.5.0
+-r ../../frontend/requirements.txt
 psutil==7.2.2

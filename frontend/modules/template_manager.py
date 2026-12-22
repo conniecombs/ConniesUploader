@@ -1177,12 +1177,3 @@ class TemplateManager:
 
         content = self._replace_placeholders(content, data, skip_keys={"cover_image", "cover_url"})
         return self._restore_hashes(content)
-
-
-def __getattr__(name: str):
-    """Keep the historic Tk imports available to editor clients only."""
-    if name in {"TemplateEditor", "ctk", "messagebox"}:
-        from . import template_editor
-
-        return getattr(template_editor, name)
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

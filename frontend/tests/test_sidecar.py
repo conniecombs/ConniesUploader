@@ -712,7 +712,7 @@ def test_restart_after_a_failed_write_does_not_hold_the_command_lock():
     sender.start()
     assert bridge.backoff_started.wait(2)
 
-    # Stop's cancel_batch on the Tk thread needs cmd_lock during the backoff.
+    # Stop's cancel_batch on the UI thread needs cmd_lock during the backoff.
     acquired = bridge.cmd_lock.acquire(timeout=0.5)
     if acquired:
         bridge.cmd_lock.release()

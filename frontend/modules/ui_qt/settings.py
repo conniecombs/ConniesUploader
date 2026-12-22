@@ -153,9 +153,7 @@ class HostSettings(QWidget):
         controls = self._controls[service] = {}
         schema = list(plugin.settings_schema)
         if service == "vipr.im":
-            # Tk's account-specific dropdown is outside the plugin schema.
-            # A visible ID can be supplied without logging in during startup.
-            schema.append({"type": "text", "key": "vipr_gal_id", "label": "Gallery ID"})
+            # Older profiles may contain a gallery name without its upload ID.
             if str(values.get("vipr_gal_id") or "") in {"", "0"}:
                 record = selected_gallery_for_service(service, values)
                 if record and record["service"] == service and values.get("vipr_gallery_name"):
@@ -180,7 +178,7 @@ class HostSettings(QWidget):
                 else:
                     control.textChanged.connect(self.changed)
         if service == "vipr.im" and self._unmatched_vipr_name:
-            # A Tk dropdown selection can be saved before its first refresh.
+            # A legacy gallery selection can be saved before its first refresh.
             # Keep the name until the user replaces or dismisses it.
             gallery = controls["vipr_gal_id"]
             gallery.setPlaceholderText(f"Unmatched gallery: {self._unmatched_vipr_name}")
@@ -300,9 +298,6 @@ class HostSettings(QWidget):
             for key in _GALLERY_KEYS.intersection(active):
                 active[key] = cfg[SERVICE_ALIASES[service][key]] = ""
         errors = self.plugin.validate_configuration(active)
-        # Vipr's validator maps the Tk gallery name to an ID. Qt uses the ID directly.
-        if service == "vipr.im":
-            active["vipr_gal_id"] = cfg["vipr_gal_id"]
         cfg.update(active)
         self._resolve_galleries(cfg, dispatch)
         return cfg, errors

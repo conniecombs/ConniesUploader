@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 conniecombs
 
-"""Manage ViperGirls targets and inspect posting history without importing Tk."""
+"""Manage ViperGirls targets and inspect posting history."""
 
 from pathlib import Path
 

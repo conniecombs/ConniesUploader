@@ -55,11 +55,7 @@ class QtBench:
         self.app.postEvent(self.view, _Probe(callback))
 
     def begin_import(self, groups, previews):
-        for title, paths in groups.items():
-            self.view.add_group(title, paths, previews)
-
-    def import_tick(self):
-        return True
+        self.view.add_groups(groups.items(), previews)
 
     def loaded(self):
         return len(self.view.queue.rows)

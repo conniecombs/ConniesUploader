@@ -1,17 +1,15 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 conniecombs
 
-"""Preview, file and forum text should agree when given the same image links."""
+"""Render the shared preview and posting metadata for each host."""
 
-from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import Mock
 
 import pytest
 
 from modules.template_manager import TemplateManager
-from tests.app_factory import make_app
+from modules.group_output import render_output
 
 
 @pytest.mark.unit
@@ -34,11 +32,7 @@ from tests.app_factory import make_app
         ("imgur.com", {"thumbnail_size": "s"}, "imgur.com|s"),
     ],
 )
-def test_preview_matches_saved_and_posted_text(tmp_path, monkeypatch, service, options, expected):
-    clock = Mock()
-    clock.now.return_value = datetime(2026, 6, 30, 15, 0)
-    monkeypatch.setattr("modules.ui.Main_Window.posting.datetime", clock)
-    monkeypatch.setattr("modules.ui.Main_Window.runtime.datetime", clock)
+def test_forum_output_includes_host_and_batch_metadata(tmp_path, service, options, expected):
 
     first, cover = (str(tmp_path / name) for name in ("first.jpg", "cover.jpg"))
     for file_path in (first, cover):
@@ -54,67 +48,31 @@ def test_preview_matches_saved_and_posted_text(tmp_path, monkeypatch, service, o
         gallery_name="Beaches",
         gallery_url="https://gallery.invalid/G123",
     )
-    app = make_app()
-    app.template_mgr = TemplateManager(str(tmp_path / "templates.json"))
-    app.template_mgr.set_template(
+    manager = TemplateManager(str(tmp_path / "templates.json"))
+    manager.set_template(
         "Forum",
         "#service#|#thumb_size#|#batch_name#|#folder_size#|#image_count#|#upload_date#\n"
         "#thread_name#|#thread_id#|#gallery_name#|#gallery_id#|#gallery_link#\n"
         "[for cover]Cover #image_url# #thumb_url#[/for]\n"
         "[for image]Image #image_url# #direct_url#[/for]",
     )
-    app.saved_threads_data = {"Photos": {"url": "https://vipergirls.to/threads/45678"}}
-    app.settings = {"service": "stale"}
     settings = {"service": service, **options}
-    app._preview_group_results = lambda _: [
+    images = [
         ("https://view.invalid/cover", "https://img.invalid/cover", "https://img.invalid/cover"),
         ("https://view.invalid/first", "https://img.invalid/first", "https://img.invalid/first"),
     ]
-    preview = app._vipergirls_post_preview_data(group, settings_override=settings)
-    assert not preview["issues"]
-    assert preview["content"] == (
+    preview = render_output(
+        group,
+        settings,
+        manager,
+        images=images,
+        thread_name="Photos",
+        thread_id="45678",
+        upload_date="2026-06-30",
+    )
+    assert preview.content == (
         f"{expected}|Seaside|6 B|2|2026-06-30\n"
         "Photos|45678|Beaches|G123|https://gallery.invalid/G123\n"
         "Cover https://view.invalid/cover https://img.invalid/cover\n"
         "Image https://view.invalid/first https://img.invalid/first"
     )
-
-    app.settings = settings
-    app.results = [
-        (first, "https://view.invalid/first", "https://img.invalid/first"),
-        (cover, "https://view.invalid/cover", "https://img.invalid/cover"),
-    ]
-    app.is_uploading = True
-    app.output_dir = str(tmp_path / "Output")
-    app.central_history_path = ""
-    app.btn_open = Mock()
-    app.lbl_eta = Mock()
-    app.log = Mock()
-    app.add_activity = Mock()
-    app.auto_poster = Mock()
-    app.auto_poster.queue_post.return_value = None
-    for name in ("auto_copy", "imx_links", "pix_links", "turbo_links", "vipr_links"):
-        setattr(app, f"var_{name}", SimpleNamespace(get=lambda: False))
-    app.generate_group_output(group)
-
-    (output_path,) = app.current_output_files
-    assert Path(output_path).read_text(encoding="utf-8") == preview["content"]
-    app.auto_poster.queue_post.assert_called_once_with(
-        0, preview["content"], "Photos", batch_name="Seaside"
-    )
-
-
-@pytest.mark.unit
-def test_empty_preview_reports_target_and_files_without_rendering():
-    app = make_app()
-    app.settings = {"service": "imgur.com"}
-    app.template_mgr = Mock()
-    preview = app._vipergirls_post_preview_data(
-        SimpleNamespace(title="Empty", files=[], selected_thread="Removed")
-    )
-    assert preview["content"] == ""
-    assert preview["issues"] == [
-        'Target "Removed" is not saved.',
-        "This batch does not contain any files to preview.",
-    ]
-    app.template_mgr.apply.assert_not_called()

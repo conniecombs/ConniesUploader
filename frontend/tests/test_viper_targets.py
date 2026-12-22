@@ -8,29 +8,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from modules import viper_client, viper_storage, viper_ui
+from modules import viper_client, viper_storage
 from modules.auto_poster import AutoPoster
-from modules.widgets import CollapsibleGroupFrame
-
-
-class FakeCombo:
-    def __init__(self):
-        self.values = []
-
-    def configure(self, **kwargs):
-        if "values" in kwargs:
-            self.values = list(kwargs["values"])
-
-
-class FakeVar:
-    def __init__(self, value):
-        self.value = value
-
-    def get(self):
-        return self.value
-
-    def set(self, value):
-        self.value = value
 
 
 class FakeResponse:
@@ -430,19 +409,6 @@ def test_mark_thread_target_used_updates_saved_target(tmp_path, monkeypatch):
 
 
 @pytest.mark.unit
-def test_target_windows_keep_independent_edits(tmp_path, monkeypatch):
-    point_viper_storage(monkeypatch, tmp_path)
-    windows = [Mock(saved_threads=viper_storage.load_saved_threads()) for _ in range(2)]
-    for window, name, number in zip(windows, ("First", "Second"), ("12345", "12346")):
-        window._find_duplicate_thread_id.return_value = None
-        record = viper_storage.normalize_thread_record(name, number)
-        viper_ui.ViperToolsWindow._apply_saved_target(window, name, record, name, None)
-
-    assert set(viper_storage.load_saved_threads()) == {"First", "Second"}
-    assert set(windows[1].saved_threads) == {"First", "Second"}
-
-
-@pytest.mark.unit
 def test_target_merge_preserves_usage_and_rejects_conflicting_batch(tmp_path, monkeypatch):
     point_viper_storage(monkeypatch, tmp_path)
     target = viper_storage.normalize_thread_record("Target", "12345")
@@ -456,68 +422,6 @@ def test_target_merge_preserves_usage_and_rejects_conflicting_batch(tmp_path, mo
     with pytest.raises(viper_storage.ThreadTargetError, match="changed"):
         viper_storage.merge_saved_threads(snapshot, {"Renamed": target})
     assert viper_storage.load_saved_threads() == edited
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize("bulk", [True, False])
-def test_target_deletion_rejects_a_changed_record(tmp_path, monkeypatch, bulk):
-    point_viper_storage(monkeypatch, tmp_path)
-    target = viper_storage.normalize_thread_record("Target", "12345")
-    window = Mock(saved_threads={"Target": target}, editing_name=None)
-    window._selected_target_names.return_value = ["Target"]
-    changed = {"Target": {**target, "notes": "changed in another window"}}
-
-    def confirm(*args):
-        viper_storage.save_saved_threads(changed)
-        window.saved_threads = viper_storage.load_saved_threads()
-        return True
-
-    monkeypatch.setattr(viper_ui.messagebox, "askyesno", confirm)
-    error = Mock()
-    monkeypatch.setattr(viper_ui.messagebox, "showerror", error)
-    if bulk:
-        viper_ui.ViperToolsWindow.bulk_delete_selected(window)
-    else:
-        viper_ui.ViperToolsWindow.delete_thread(window, "Target")
-    error.assert_called_once()
-    assert viper_storage.load_saved_threads() == changed
-
-
-@pytest.mark.unit
-def test_target_import_keeps_newer_additions(tmp_path, monkeypatch):
-    point_viper_storage(monkeypatch, tmp_path)
-    window = Mock(saved_threads={})
-    window._duplicate_names_in_import.return_value = []
-    added = viper_storage.normalize_thread_record("Added", "12346")
-    viper_storage.save_saved_threads({"Added": added})
-    import_path = tmp_path / "import.json"
-    import_path.write_text(json.dumps({"Imported": "12345"}), encoding="utf-8")
-    monkeypatch.setattr(viper_ui.filedialog, "askopenfilename", lambda **kwargs: str(import_path))
-    monkeypatch.setattr(viper_ui.messagebox, "showinfo", Mock())
-    viper_ui.ViperToolsWindow.import_targets(window)
-    assert set(viper_storage.load_saved_threads()) == {"Added", "Imported"}
-
-
-@pytest.mark.unit
-def test_refresh_names_keeps_targets_added_while_fetching(tmp_path, monkeypatch):
-    point_viper_storage(monkeypatch, tmp_path)
-    target = viper_storage.normalize_thread_record("Old", "12345")
-    added = viper_storage.normalize_thread_record("Added", "12346")
-    viper_storage.save_saved_threads({"Old": target})
-    window = Mock(saved_threads=viper_storage.load_saved_threads(), editing_name=None)
-    window.expanded_targets = {}
-    window._selected_target_names.return_value = ["Old"]
-    window._run_in_background.side_effect = lambda work, done: done(work())
-    monkeypatch.setattr(viper_ui.messagebox, "showinfo", Mock())
-
-    def fetch_title(*args, **kwargs):
-        viper_storage.save_saved_threads({"Old": target, "Added": added})
-        window.saved_threads = viper_storage.load_saved_threads()
-        return "Renamed", target, "Renamed"
-
-    monkeypatch.setattr(viper_client, "build_site_named_thread_record", fetch_title)
-    viper_ui.ViperToolsWindow.refresh_target_names(window)
-    assert viper_storage.load_saved_threads() == {"Renamed": target, "Added": added}
 
 
 @pytest.mark.unit
@@ -699,84 +603,6 @@ def test_python_scheduler_processes_due_posts(tmp_path, monkeypatch):
     assert event_queue[0]["status"] == "posted"
 
 
-@pytest.mark.unit
-def test_target_manager_filters_by_tags_and_sorts_by_last_used():
-    manager = viper_ui.ViperToolsWindow.__new__(viper_ui.ViperToolsWindow)
-    manager.saved_threads = {
-        "Beta": {
-            "url": "https://vipergirls.to/threads/22222",
-            "thread_id": "22222",
-            "notes": "",
-            "tags": ["slow"],
-            "last_used_at": "2026-06-20T00:00:00+00:00",
-        },
-        "Alpha": {
-            "url": "https://vipergirls.to/threads/11111",
-            "thread_id": "11111",
-            "notes": "",
-            "tags": ["vip"],
-            "last_used_at": "2026-06-21T00:00:00+00:00",
-        },
-    }
-    manager.search_var = FakeVar("slow")
-    manager.sort_var = FakeVar("Name")
-
-    filtered = viper_ui.ViperToolsWindow._filtered_sorted_targets(manager)
-
-    assert [name for name, _data in filtered] == ["Beta"]
-
-    manager.search_var = FakeVar("")
-    manager.sort_var = FakeVar("Last Used")
-    sorted_targets = viper_ui.ViperToolsWindow._filtered_sorted_targets(manager)
-
-    assert [name for name, _data in sorted_targets] == ["Alpha", "Beta"]
-
-
-@pytest.mark.unit
-def test_target_manager_toggles_expanded_thread_rows():
-    manager = viper_ui.ViperToolsWindow.__new__(viper_ui.ViperToolsWindow)
-    manager.expanded_targets = {}
-    refreshes = []
-    manager.refresh_list = lambda: refreshes.append(True)
-
-    viper_ui.ViperToolsWindow.toggle_target_expanded(manager, "Alpha")
-
-    assert manager.expanded_targets["Alpha"] is True
-    assert refreshes == [True]
-
-    viper_ui.ViperToolsWindow.toggle_target_expanded(manager, "Alpha")
-
-    assert manager.expanded_targets["Alpha"] is False
-    assert refreshes == [True, True]
-
-
-@pytest.mark.unit
-def test_target_manager_display_name_uses_saved_thread_name():
-    assert viper_ui.ViperToolsWindow._display_target_name("  Alpha Thread  ") == "Alpha Thread"
-    assert (
-        viper_ui.ViperToolsWindow._display_target_name(
-            "Manual Alias",
-            {"site_title": "Exact Site Thread"},
-        )
-        == "Exact Site Thread"
-    )
-    assert viper_ui.ViperToolsWindow._display_target_name("") == "Untitled target"
-
-
-@pytest.mark.unit
-def test_group_thread_dropdown_refreshes_and_resets_missing_selection():
-    group = CollapsibleGroupFrame.__new__(CollapsibleGroupFrame)
-    group.thread_combo = FakeCombo()
-    group.thread_var = FakeVar("Deleted Target")
-    group.selected_thread = "Deleted Target"
-
-    CollapsibleGroupFrame.update_thread_names(group, ["Beta", "Alpha"])
-
-    assert group.thread_combo.values == ["Do Not Post", "Alpha", "Beta"]
-    assert group.thread_var.get() == "Do Not Post"
-    assert group.selected_thread == "Do Not Post"
-
-
 REPLY_FORM_HTML = """
 <html><head><title>Thread - Reply to Topic</title></head><body>
 <form action="newreply.php?do=postreply&amp;t=12345" method="post" name="vbform">
@@ -948,20 +774,6 @@ def due_scheduler(tmp_path, monkeypatch):
     monkeypatch.setattr(viper_client, "ViperGirlsAPI", lambda: api)
     scheduler = viper_client.ViperGirlsPostScheduler({"vg_user": "u", "vg_pass": "p"})
     return scheduler, api, datetime.datetime(2026, 6, 30, 20, 1, tzinfo=datetime.timezone.utc)
-
-
-@pytest.mark.unit
-def test_scheduled_window_refreshes_when_a_send_has_already_started(monkeypatch):
-    from modules.ui import scheduled_posts_window as view
-
-    window = Mock()
-    window.api.cancel_scheduled_post.return_value = False
-    dialogs = Mock()
-    dialogs.askyesno.return_value = True
-    monkeypatch.setattr(view, "messagebox", dialogs)
-    view.ScheduledPostsWindow._cancel_post(window, "already-sending")
-    window.refresh.assert_called_once()
-    dialogs.showwarning.assert_called_once()
 
 
 @pytest.mark.unit
@@ -1159,93 +971,11 @@ def test_safe_target_url_keeps_forum_links_and_drops_others():
 
 
 @pytest.mark.unit
-def test_open_supported_url_refuses_foreign_hosts(monkeypatch):
-    opened = []
-    monkeypatch.setattr(viper_ui.webbrowser, "open", lambda url: opened.append(url))
-
-    assert viper_ui.open_supported_url("https://attacker.example/x") is False
-    assert viper_ui.open_supported_url("") is False
-    assert viper_ui.open_supported_url("https://vipergirls.to/threads/1") is True
-    assert opened == ["https://vipergirls.to/threads/1"]
-
-
-@pytest.mark.unit
 def test_blanked_url_record_still_resolves_thread_id():
     poster = AutoPoster({"vg_user": "u", "vg_pass": "p"}, {"T": {"url": "", "thread_id": "123"}})
 
     assert poster._resolve_thread_id("T") == ("123", None)
     assert poster._target_url("T", "123") == "https://vipergirls.to/threads/123"
-
-
-class _FakeEntry:
-    def __init__(self, value):
-        self.value = value
-
-    def get(self):
-        return self.value
-
-
-class _FakeButton:
-    def __init__(self):
-        self.states = []
-
-    def configure(self, **kwargs):
-        if "state" in kwargs:
-            self.states.append(kwargs["state"])
-
-
-class _InlineThread:
-    def __init__(self, target=None, args=(), kwargs=None, daemon=None, name=None):
-        self._target = target
-        self._args = args
-        self._kwargs = kwargs or {}
-
-    def start(self):
-        self._target(*self._args, **self._kwargs)
-
-
-@pytest.mark.unit
-def test_save_target_builds_record_off_thread(tmp_path, monkeypatch):
-    point_viper_storage(monkeypatch, tmp_path)
-    monkeypatch.setattr(viper_ui.threading, "Thread", _InlineThread)
-    built = []
-
-    def fake_build(fallback_name, target, **kwargs):
-        built.append(threading_name())
-        return (
-            "Fetched Name",
-            viper_storage.normalize_thread_record("Fetched Name", "12345"),
-            "Fetched",
-        )
-
-    import threading as _threading
-
-    def threading_name():
-        return _threading.current_thread().name
-
-    monkeypatch.setattr(viper_client, "build_site_named_thread_record", fake_build)
-
-    window = viper_ui.ViperToolsWindow.__new__(viper_ui.ViperToolsWindow)
-    window.ent_name = _FakeEntry("Fallback")
-    window.ent_url = _FakeEntry("12345")
-    window.ent_tags = _FakeEntry("")
-    window.ent_notes = _FakeEntry("")
-    window.editing_name = None
-    window.saved_threads = {}
-    window.save_button = _FakeButton()
-    window.refresh_names_button = _FakeButton()
-    window.after = lambda _delay, callback: callback()
-    window.cancel_edit = lambda clear_fields=True: None
-    window.refresh_list = lambda: None
-    window._notify_changed = lambda: None
-    window._find_duplicate_thread_id = lambda thread_id, exclude=None: None
-
-    window.save_target()
-
-    assert "Fetched Name" in window.saved_threads
-    assert viper_storage.load_saved_threads()["Fetched Name"]["thread_id"] == "12345"
-    assert window.save_button.states == ["disabled", "normal"]
-    assert built == ["MainThread"]  # inline fake thread; real runs use a worker thread
 
 
 @pytest.mark.unit
@@ -1254,7 +984,7 @@ def test_viper_api_facade_reexports_and_refuses_patches():
 
     assert viper_api.load_saved_threads is viper_storage.load_saved_threads
     assert viper_api.ViperGirlsAPI is viper_client.ViperGirlsAPI
-    assert viper_api.ViperToolsWindow is viper_ui.ViperToolsWindow
+    assert not hasattr(viper_api, "ViperToolsWindow")
     with pytest.raises(AttributeError, match="patch modules.viper_storage.THREADS_FILE"):
         viper_api.THREADS_FILE = "/tmp/elsewhere.json"
 

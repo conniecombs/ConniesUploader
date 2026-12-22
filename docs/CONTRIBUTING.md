@@ -10,98 +10,90 @@ Thank you for helping improve Connie's Uploader. This guide explains how to set 
 
 ## Development Setup
 
-Clone the repository:
+Version 4.0.0 uses PySide6 for the entire desktop interface. Use Python
+3.11, 3.12 or 3.13 and Go 1.26.10 or newer for the platform build scripts.
+`backend/go.mod` declares Go 1.26.0. The pinned Python requirements include
+PySide6 Essentials, PyInstaller and the Qt test tools.
+
+Clone your fork and start in the repository root.
 
 ```bash
 git clone https://github.com/YOUR_USERNAME/ConniesUploader.git
 cd ConniesUploader
 ```
 
-Set up Go:
+On Linux or macOS, create a virtual environment and build the engine.
 
 ```bash
-cd backend
-go mod download
-go build -ldflags="-s -w" -o ../uploader .
-cd ..
-```
-
-On Windows, build the sidecar as `uploader.exe`:
-
-```powershell
-cd backend
-go build -ldflags="-s -w" -o ../uploader.exe .
-cd ..
-```
-
-Set up Python:
-
-```bash
-cd frontend
-python -m venv venv
+python3 -m venv venv
 source venv/bin/activate
-pip install -r requirements.txt
+python -m pip install -r frontend/requirements.txt
+cd backend
+go build -trimpath -ldflags="-s -w" -o ../uploader .
+cd ..
 ```
 
-On Windows PowerShell:
+On Windows, use PowerShell.
 
 ```powershell
-cd frontend
 python -m venv venv
 .\venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+python -m pip install -r frontend/requirements.txt
+cd backend
+go build -trimpath -ldflags="-s -w" -o ../uploader.exe .
+cd ..
 ```
 
-Run the app from source:
+Launch from the repository root on either platform. You can pass file
+and folder paths after `main.py` to populate the queue.
 
 ```bash
-cd frontend
 python main.py
 ```
 
-Prerequisites:
-
-- Python 3.11 or newer. The Windows build script accepts Python 3.11 through 3.13 because the pinned PyInstaller version supports Python `<3.14`.
-- Go 1.26 or newer for local builds (`backend/go.mod` declares `go 1.26.0`). CI installs the latest Go 1.26.x.
+Source runs and packaged builds use the same `~/.conniesuploader/` profile
+and system keyring as 3.x. Use a separate test account for destructive
+changes. **Check upload** runs preflight checks without uploading. Leave
+**Tools → Run scheduled posts** off when testing with real data. Enabling
+it can send overdue replies immediately.
 
 ## Project Layout
 
 ```text
 ConniesUploader/
+├── main.py                        # Repository launcher
 ├── frontend/
 │   ├── main.py                    # Python GUI entry point
+│   ├── launch_args.py             # File and folder arguments
+│   ├── requirements.txt           # Runtime, build and test dependencies
 │   ├── modules/
-│   │   ├── ui/                    # CustomTkinter windows and main app UI
+│   │   ├── ui_qt/                 # Qt Widgets, dialogs and desktop integration
 │   │   ├── plugins/               # Auto-discovered image-host plugins
 │   │   ├── gallery_cache.py       # Persistent gallery cache/pin/last-used storage
-│   │   ├── gallery_manager.py     # Gallery Manager window
 │   │   ├── gallery_service.py     # Gallery normalization/list/create service layer
 │   │   ├── sidecar.py             # Go sidecar process bridge
 │   │   ├── template_manager.py    # Template storage, validation, parser, rendering
 │   │   ├── upload_manager.py      # Upload job orchestration
 │   │   ├── viper_storage.py       # ViperGirls targets, history, scheduled posts (JSON on disk)
 │   │   ├── viper_client.py        # ViperGirls titles, login, replies, post scheduler
-│   │   ├── viper_ui.py            # ViperGirls target manager and posting history windows
-│   │   └── viper_api.py           # Compatibility facade re-exporting the three above
-│   └── tests/                     # Python test suite
+│   │   └── viper_api.py           # Compatibility facade for storage and client APIs
+│   ├── tests/                     # Core Python tests and build contracts
+│   └── tests_qt/                  # Qt widget and workflow tests
 ├── backend/
 │   ├── main.go                    # Go sidecar entry point
 │   ├── handlers.go                # Go sidecar request handlers
 │   ├── core/                      # Go upload utilities, HTTP runner, retry, rate limits, output
 │   └── go.mod                     # Go dependencies
 ├── scripts/
-│   ├── diagnostics/           # Local troubleshooting helpers
-│   └── maintenance/           # Cleanup and maintenance helpers
-├── packaging/
-│   └── pyinstaller_hooks/         # Local PyInstaller hooks
-├── logs/                      # Optional local diagnostics; ignored by git
-├── docs/                      # User, developer, release, and historical docs
-├── .github/workflows/         # CI, release, and security workflows
-├── build_uploader.bat         # Windows build script
-├── build.sh                   # Linux/macOS build script
-├── Makefile                   # Cross-platform build helpers
-├── backend/go.mod             # Go dependencies
-└── frontend/requirements.txt  # Python dependencies
+│   ├── diagnostics/               # Local troubleshooting helpers
+│   └── maintenance/               # Shared packager, cleanup and tests
+├── packaging/                     # App icon and bundled readme
+├── logs/                          # Optional local diagnostics ignored by git
+├── docs/                          # User, developer, release and historical docs
+├── .github/workflows/             # CI, release and security workflows
+├── build_uploader.bat             # Windows build script
+├── build.sh                       # Linux/macOS build script
+└── Makefile                       # Cross-platform build helpers
 ```
 
 Generated/user data should stay out of commits:
@@ -136,19 +128,11 @@ git checkout -b feature/short-description
 - Add or update tests for behavioral changes.
 - Update docs when behavior, setup, UI, workflows, or user-facing text changes.
 
-3. Run relevant checks.
-
-```bash
-(cd backend && go test ./...)
-(cd backend && go vet ./...)
-(cd frontend && pytest tests/ -v)
-(cd frontend && flake8 main.py modules/ --max-line-length=120 --ignore=E203,E501,W503 --exclude=__pycache__)
-(cd frontend && black --check .)
-```
+3. Run the relevant checks from the [testing checklist](#testing-checklist).
 
 4. Test the affected workflow manually.
 
-- For UI changes, run `cd frontend && python main.py` and test the exact window/control you changed.
+- For UI changes, run `python main.py` from the repository root and test the exact window or control you changed.
 - For packaging changes, run the platform build script.
 - For upload changes, test one small batch before larger batches.
 - For ViperGirls or gallery changes, test missing credentials and invalid target/gallery states as well as the success path.
@@ -178,7 +162,7 @@ PR descriptions should include:
 - Prefer explicit error messages over silent failure.
 - Use `getattr()`/`setattr()` for dynamic attributes rather than direct `__dict__` access.
 - Specify `encoding="utf-8"` when reading text files in tests or tooling.
-- Keep UI work on the Tkinter thread and long-running work off the UI thread.
+- Keep widgets and model updates on the Qt GUI thread. Use queued signals to deliver results from workers. See `modules/ui_qt/tasks.py` and `modules/ui_qt/bridge.py`.
 
 ### Go
 
@@ -204,28 +188,38 @@ New hosts should be Python plugin-first.
 2. Subclass `ImageHostPlugin`.
 3. Define `id`, `name`, `metadata`, and `settings_schema`.
 4. Add `validate_configuration()` for service-specific rules.
-5. Implement `build_http_request()` to return the generic sidecar HTTP spec.
-6. Use `prepare_group()` for per-batch setup such as gallery creation.
-7. Use `finalize_batch()` for service-specific finalization after uploads.
-8. Add tests for generated request shape, validation, and any gallery/finalization behavior.
+5. Implement `build_raw_upload_request()` and `parse_upload_response()`. Add `open_upload_session()` for login or token acquisition and `upload_job_options()` if uploads must be sequential.
+6. Use `prepare_group()` for per-batch setup such as gallery creation and `finalize_batch()` for service-specific finalization.
+7. Test request shape, parsing of recorded responses, validation, gallery behavior and the Qt settings form.
+8. Update the plugin list in `scripts/maintenance/package_app.py` and its verification tests.
 
-Do not register the plugin in `frontend/modules/plugins/__init__.py`; plugin discovery is automatic through `frontend/modules/plugin_manager.py`. Modules named `base`, `helpers`, `schema_renderer`, or ending in `_legacy` are skipped.
+`frontend/modules/plugin_manager.py` discovers plugins automatically.
+It skips `__init__`, `base`, `helpers` and modules ending in `_legacy`.
+The older `build_http_request()` API supports legacy upload parsing.
 
 Only add Go code when the generic HTTP runner cannot cover the behavior. The Go sidecar should remain host-agnostic.
 
 ## Testing Checklist
 
-Run the automated checks that match the change:
+Run the checks that match the change from the repository root with the
+virtual environment active. These commands work in Bash or PowerShell.
 
 ```bash
-(cd frontend && pytest tests/ -v)
-(cd backend && go test ./...)
-(cd backend && go vet ./...)
-(cd frontend && flake8 main.py modules/ --max-line-length=120 --ignore=E203,E501,W503 --exclude=__pycache__)
-(cd frontend && black --check .)
+python -m unittest discover -s scripts/maintenance/tests -v
+cd frontend
+python -m pytest tests/ tests_qt/ -v
+python -m flake8 main.py modules/ --max-line-length=120 --ignore=E203,E501,W503 --exclude=__pycache__
+python -m black --check .
+cd ../backend
+go test ./...
+go vet ./...
+cd ..
 ```
 
-Manual workflow checks:
+The Qt suite uses `pytest-qt` and defaults to the offscreen platform.
+Check native file dialogs, external drops, clipboard, tray and keyboard
+navigation on an interactive desktop. Use fixtures or approved test
+accounts for workflows that can upload files or post replies.
 
 - Add files and folders.
 - Reorder files, including multi-select drag/move behavior.
@@ -239,52 +233,31 @@ Manual workflow checks:
 
 ## Building for Testing
 
-Preferred platform scripts:
-
-```batch
-build_uploader.bat --clean
-```
-
-```bash
-./build.sh --clean
-```
+Run `build_uploader.bat` on Windows or `./build.sh` on Linux and macOS.
+With Make installed, `make build` also cleans generated files and installs
+dependencies. All use the same packager as CI. To run it directly in the
+prepared environment, start in the repository root.
 
 ```bash
-make build
+python scripts/maintenance/package_app.py
 ```
 
-Manual Windows PyInstaller build, matching the current build script:
+The packager builds the engine and produces `dist/ConniesUploader.exe`
+on Windows or `dist/ConniesUploader` on Linux and macOS. It checks the
+embedded sidecar, six host plugins, Qt Widgets and the platform driver,
+and rejects legacy UI files. For source-run lookup problems, run
+`python scripts/diagnostics/check_sidecar_location.py`.
 
-```batch
-cd backend
-go build -ldflags="-s -w" -o ../uploader.exe .
-cd ..
+To create a local test archive, choose a destination that does not exist.
 
-pyinstaller ^
-  --noconsole ^
-  --onefile ^
-  --clean ^
-  --noupx ^
-  --name "ConniesUploader" ^
-  --icon "packaging/logo.ico" ^
-  --add-data "uploader.exe;." ^
-  --add-data "packaging/logo.ico;." ^
-  --additional-hooks-dir "packaging/pyinstaller_hooks" ^
-  --collect-all tkinterdnd2 ^
-  --collect-submodules modules.plugins ^
-  --hidden-import modules.plugins.imx ^
-  --hidden-import modules.plugins.pixhost ^
-  --hidden-import modules.plugins.vipr ^
-  --hidden-import modules.plugins.turbo ^
-  --hidden-import modules.plugins.imagebam ^
-  --hidden-import modules.plugins.imgur ^
-  --workpath build ^
-  --distpath dist ^
-  --specpath packaging ^
-  frontend/main.py
+```bash
+python scripts/maintenance/package_app.py --bundle-dir build/local-v4
 ```
 
-The packaged executable should include the Go sidecar, Tk/Tcl runtime, tkinterdnd2 assets, and all active plugin modules. Use `python scripts/diagnostics/check_sidecar_location.py` when diagnosing source-run sidecar lookup problems.
+This builds in a temporary directory and leaves a runnable folder, a ZIP
+on Windows or a `.tar.gz` elsewhere, and an archive SHA-256 checksum in
+the destination. The folder includes `README.txt`, `LICENSE`, `BUILD.txt`
+and `SHA256SUMS.txt`. Test the executable from an extracted copy.
 
 ## Documentation Rules
 

@@ -41,7 +41,7 @@ def table(title, columns):
 
 
 def open_target(parent, url, thread_id):
-    # Imported URLs and legacy history are untrusted. Use the same allow-list as Tk.
+    # Imported URLs and legacy history are untrusted.
     try:
         safe = viper_storage.safe_target_url(url, thread_id)
     except ValueError:

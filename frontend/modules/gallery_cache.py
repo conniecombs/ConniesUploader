@@ -43,9 +43,8 @@ def _locked(method):
 class GalleryCache:
     """Load, save, and update cached gallery lists.
 
-    Gallery Manager actions on the Tk thread and the upload dispatch thread
-    both read-modify-write the cache file; one process-wide lock keeps those
-    updates from overwriting each other.
+    Gallery Manager actions and upload dispatch both update the cache file.
+    A process-wide lock keeps those updates from overwriting each other.
     """
 
     _LOCK = threading.RLock()

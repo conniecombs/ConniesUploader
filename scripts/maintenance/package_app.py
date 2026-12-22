@@ -1,4 +1,4 @@
-"""Build the standard desktop package or a separate, local dual-UI beta."""
+"""Build a verified PySide6 application with the Go uploader embedded."""
 
 import argparse
 import hashlib
@@ -7,16 +7,35 @@ from importlib.util import find_spec
 import os
 from pathlib import Path
 import platform
+import plistlib
+import re
 import shutil
 import subprocess
 import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
+EXCLUDED = (
+    "tkinter",
+    "_tkinter",
+    "customtkinter",
+    "tkinterdnd2",
+    "pystray",
+    "pyperclip",
+    "PIL.ImageTk",
+)
 
 
-def build(with_qt, output):
-    """Keep all generated binaries, specs and work files under the selected root."""
+def app_version():
+    config = (ROOT / "frontend/modules/config.py").read_text(encoding="utf-8")
+    match = re.search(r'^APP_VERSION = "(\d+\.\d+\.\d+)"$', config, re.MULTILINE)
+    if not match:
+        raise RuntimeError("Missing application version in frontend/modules/config.py")
+    return match[1]
+
+
+def build(output):
+    """Keep generated binaries and work files under the selected root."""
     sidecar = "uploader.exe" if os.name == "nt" else "uploader"
     subprocess.run(
         ["go", "build", "-trimpath", "-ldflags=-s -w", "-o", str(output / sidecar), "."],
@@ -29,77 +48,63 @@ def build(with_qt, output):
         "PyInstaller",
         "--noconfirm",
         "--clean",
-        "--noupx",
-        "--onefile",
-        "--noconsole",
-        "--name",
-        "ConniesUploader",
         "--distpath",
         str(output / "dist"),
         "--workpath",
         str(output / "build"),
-        "--specpath",
-        str(output / "packaging"),
-        "--add-binary",
-        f"{output / sidecar}{os.pathsep}.",
-        "--add-data",
-        f"{ROOT / 'packaging/logo.ico'}{os.pathsep}.",
-        "--additional-hooks-dir",
-        str(ROOT / "packaging/pyinstaller_hooks"),
-        "--collect-all",
-        "tkinterdnd2",
-        "--collect-all",
-        "customtkinter",
-        "--collect-submodules",
-        "modules.plugins",
+        str(ROOT / "packaging/desktop.spec"),
+        "--",
+        str(output / sidecar),
+        app_version(),
+        *EXCLUDED,
     ]
-    if not with_qt:
-        command += [
-            "--exclude-module",
-            "modules.ui_qt",
-            "--exclude-module",
-            "PySide6",
-            "--exclude-module",
-            "shiboken6",
-        ]
-    if os.name == "nt":
-        command += ["--icon", str(ROOT / "packaging/logo.ico")]
-    subprocess.run(command + ["main.py"], cwd=ROOT / "frontend", check=True)
+    subprocess.run(command, cwd=ROOT / "frontend", check=True)
     from PyInstaller.archive.readers import CArchiveReader
 
     binary = output / "dist" / ("ConniesUploader.exe" if os.name == "nt" else "ConniesUploader")
-    archive = CArchiveReader(str(binary))
-    if sidecar not in archive.toc:
-        raise RuntimeError(f"Package is missing {sidecar}")
-    contains_qt = any("Qt6Widgets" in key or "QtWidgets" in key for key in archive.toc)
-    if contains_qt != with_qt:
-        raise RuntimeError("Unexpected Qt runtime contents in package")
-    print(f"Verified package and embedded sidecar: {binary}")
-    return binary, archive
+    components = verify_package(CArchiveReader(str(binary)))
+    if sys.platform == "darwin":
+        verify_macos_app(binary.with_suffix(".app"))
+    print(f"Verified PySide6 package and embedded sidecar: {binary}")
+    return binary, components
 
 
-def verify_beta(archive):
-    """Check both launch paths, plugin discovery and the native Qt display driver."""
-    required = {
-        "ui_choice",
-        "modules.ui.main_window",
-        "modules.ui_qt.app",
-        "modules.ui_qt.window",
-        "modules.sidecar",
-        "customtkinter",
-        "tkinterdnd2",
-    }
+def verify_package(archive):
+    """Validate both the Python module table and the extracted files."""
+    modules = archive.open_embedded_archive("PYZ.pyz").toc
+    required = {"modules.ui_qt.app", "modules.ui_qt.window", "modules.sidecar"}
     for plugin in ("imagebam", "imgur", "imx", "pixhost", "turbo", "vipr"):
         required.add(f"modules.plugins.{plugin}")
-    missing = required.difference(archive.open_embedded_archive("PYZ.pyz").toc)
+    missing = required.difference(modules)
     files = {name.replace("\\", "/") for name in archive.toc}
-    if not any(Path(name).name.startswith("_tkinter.") for name in files):
-        missing.add("_tkinter")
+    sidecar = "uploader.exe" if sys.platform == "win32" else "uploader"
+    if sidecar not in files:
+        missing.add(sidecar)
+    if "logo.png" not in files:
+        missing.add("logo.png")
+    if not any(name.startswith("PySide6/QtWidgets.") for name in files):
+        missing.add("PySide6.QtWidgets")
+    if not any(re.search(r"/(?:lib)?Qt6Widgets\.|/QtWidgets\.framework/", name) for name in files):
+        missing.add("Qt Widgets library")
     driver = {"win32": "qwindows.dll", "darwin": "libqcocoa.dylib"}.get(sys.platform, "libqxcb.so")
     if not any(name.endswith("/platforms/" + driver) for name in files):
         missing.add(driver)
     if missing:
-        raise RuntimeError("Incomplete beta package. Missing " + ", ".join(sorted(missing)))
+        raise RuntimeError("Incomplete package. Missing " + ", ".join(sorted(missing)))
+    retired = (*EXCLUDED, "modules.ui", "modules.plugins.schema_renderer")
+    prefixes = tuple(name + "." for name in retired)
+    forbidden = {m for m in modules if m in retired or m.startswith(prefixes)}
+    forbidden.update(
+        name
+        for name in files
+        if re.search(
+            r"(?i)(?:^|/)(?:_tkinter\.|_t(?:cl|k)_data/|customtkinter/|tkinter|tkdnd|"
+            r"(?:lib)?(?:tcl|tk)(?:\d|\.framework/))",
+            name,
+        )
+    )
+    if forbidden:
+        raise RuntimeError("Unexpected legacy UI files: " + ", ".join(sorted(forbidden)))
     return sorted(name for name in files if name.startswith(("PySide6/", "shiboken6/")))
 
 
@@ -108,33 +113,56 @@ def checksum(path):
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def bundle_beta(destination, binary, components):
-    """Package only the verified executable, launchers and static tester information."""
-    name = f"ConniesUploader-beta-{platform.system().lower()}-{platform.machine().lower()}"
+def verify_macos_app(app):
+    """Finder uses the bundle's plist and icon, independently of the Qt window icon."""
+    contents = app / "Contents"
+    info = plistlib.loads((contents / "Info.plist").read_bytes())
+    launcher = contents / "MacOS/ConniesUploader"
+    icon = contents / "Resources/logo.icns"
+    if (
+        info.get("CFBundleExecutable") != launcher.name
+        or not launcher.is_file()
+        or not os.access(launcher, os.X_OK)
+    ):
+        raise RuntimeError(f"Missing or misconfigured application launcher: {launcher}")
+    if (
+        info.get("CFBundleIconFile") != icon.name
+        or not icon.is_file()
+        or checksum(icon) != checksum(ROOT / "packaging/logo.icns")
+    ):
+        raise RuntimeError(f"Missing or incorrect application icon: {icon}")
+    for key in ("CFBundleShortVersionString", "CFBundleVersion"):
+        if info.get(key) != app_version():
+            raise RuntimeError(f"Incorrect application version in {key}")
+    for link in app.rglob("*"):
+        if link.is_symlink() and (
+            link.readlink().is_absolute()
+            or not link.exists()
+            or not link.resolve().is_relative_to(app.resolve())
+        ):
+            raise RuntimeError(f"Non-portable application symlink: {link}")
+
+
+def bundle(destination, binary, components):
+    """Package the verified executable, native app if present and static support files."""
+    name = (
+        f"ConniesUploader-v{app_version()}-{platform.system().lower()}-{platform.machine().lower()}"
+    )
     folder = destination / name
     folder.mkdir()
     executable = folder / binary.name
     shutil.copy2(binary, executable)
     fingerprint = checksum(executable)
     if fingerprint != checksum(binary):
-        raise RuntimeError("The beta executable changed while copying.")
+        raise RuntimeError("The executable changed while copying.")
+    if sys.platform == "darwin":
+        # Keep the signed app intact. Its executable can differ from the raw binary.
+        source = binary.with_suffix(".app")
+        app = folder / source.name
+        shutil.copytree(source, app, symlinks=True)
+        verify_macos_app(app)
     shutil.copyfile(ROOT / "LICENSE", folder / "LICENSE")
-    shutil.copyfile(ROOT / "packaging/BETA_README.txt", folder / "README.txt")
-    for ui in ("tk", "qt"):
-        if os.name == "nt":
-            launcher = folder / f"Start {ui.title()}.cmd"
-            launcher.write_text(
-                "@echo off\nsetlocal DisableDelayedExpansion\n"
-                f'start "" /D "%~dp0" "%~dp0{binary.name}" --ui {ui}\n',
-                encoding="ascii",
-            )
-        else:
-            launcher = folder / f"start-{ui}.sh"
-            launcher.write_text(
-                '#!/bin/sh\ncd "$(dirname "$0")" || exit 1\n' f'exec "./{binary.name}" --ui {ui}\n',
-                encoding="ascii",
-            )
-            launcher.chmod(0o755)
+    shutil.copyfile(ROOT / "packaging/README.txt", folder / "README.txt")
     report = [
         name,
         f"Executable SHA-256 {fingerprint}",
@@ -146,12 +174,15 @@ def bundle_beta(destination, binary, components):
     ]
     (folder / "BUILD.txt").write_text("\n".join(report) + "\n", encoding="utf-8")
     hashes = "".join(
-        f"{fingerprint if p == executable else checksum(p)}  {p.name}\n"
-        for p in sorted(folder.iterdir())
+        f"{fingerprint if p == executable else checksum(p)}  {p.relative_to(folder).as_posix()}\n"
+        for p in sorted(folder.rglob("*"))
+        if p.is_file() and not p.is_symlink()
     )
     (folder / "SHA256SUMS.txt").write_text(hashes, encoding="ascii", newline="\n")
     archive = Path(
-        shutil.make_archive(str(folder), "zip" if os.name == "nt" else "gztar", destination, name)
+        shutil.make_archive(
+            str(folder), "zip" if sys.platform == "win32" else "gztar", destination, name
+        )
     )
     archive.with_suffix(archive.suffix + ".sha256").write_text(
         f"{checksum(archive)}  {archive.name}\n", encoding="ascii", newline="\n"
@@ -162,30 +193,24 @@ def bundle_beta(destination, binary, components):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
-        "--with-qt",
-        action="store_true",
-        help="Include the optional Qt interface and retain Tk as default.",
-    )
-    parser.add_argument(
-        "--beta-dir",
+        "--bundle-dir",
         type=Path,
-        help="Build both interfaces and a local test archive in a new directory.",
+        help="Build a standalone archive and checksums in a new directory instead of dist.",
     )
     args = parser.parse_args()
-    if (args.with_qt or args.beta_dir) and find_spec("PySide6") is None:
-        parser.error("Install frontend/requirements-qt.txt to include Qt.")
-    if not args.beta_dir:
-        build(args.with_qt, ROOT)
+    if find_spec("PySide6") is None:
+        parser.error("PySide6 is required. Install frontend/requirements.txt before building.")
+    if not args.bundle_dir:
+        build(ROOT)
         return
 
-    destination = args.beta_dir.absolute()
+    destination = args.bundle_dir.absolute()
     if destination.exists():
-        parser.error("Choose a new --beta-dir. Existing builds are left untouched.")
-    with tempfile.TemporaryDirectory(prefix="connies-beta-") as work:
-        binary, contents = build(True, Path(work))
-        components = verify_beta(contents)
+        parser.error("Choose a new --bundle-dir. Existing builds are left untouched.")
+    with tempfile.TemporaryDirectory(prefix="connies-bundle-") as work:
+        binary, components = build(Path(work))
         destination.mkdir(parents=True)
-        print("Local beta package:", bundle_beta(destination, binary, components))
+        print("Local package:", bundle(destination, binary, components))
 
 
 if __name__ == "__main__":

@@ -1,5 +1,7 @@
 # Stage 4 Qt compatibility checks
 
+> This is a historical 3.x report. Use the [4.0.0 desktop guide](../guides/DESKTOP.md) for current launch, build and test instructions.
+
 **Decision — retain Tk as the default.** This local checkpoint on top of
 `ab42bcc` exercises the [Qt preview](../guides/QT_PREVIEW.md). No change to
 the release workflow or default package is required.

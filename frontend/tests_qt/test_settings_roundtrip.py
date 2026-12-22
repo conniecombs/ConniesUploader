@@ -5,22 +5,15 @@
 
 import json
 from pathlib import Path
-from unittest.mock import Mock
 
-import customtkinter as ctk
 import pytest
 from PySide6.QtWidgets import QPushButton
 
 from modules import config
 from modules.gallery_service import GalleryRecord
-from modules.plugin_manager import PluginManager
 from modules.settings_manager import SettingsManager
-from modules.ui.main_window import UploaderApp
 from modules.ui_qt.checks import select_jobs
 from modules.ui_qt.queue_view import QueueGroup
-from tests.test_gallery_selection import _gallery_app
-from tests.test_main_window_contract import FakeGroup, FakeVar
-from tests.test_upload_session import _output_app
 from tests_qt.test_settings import choose, panel
 
 
@@ -31,25 +24,7 @@ def store(tmp_path, monkeypatch):
     return SettingsManager()
 
 
-def tk_settings(store, monkeypatch):
-    """Run the Tk renderer and validators without opening a display."""
-    app, view = _gallery_app(PluginManager())
-    app.settings = store.load()
-    monkeypatch.setattr(ctk, "set_appearance_mode", lambda mode: None)
-    for name in ("CTkFrame", "CTkLabel", "CTkButton", "CTkCheckBox", "CTkEntry"):
-        monkeypatch.setattr(ctk, name, Mock())
-    monkeypatch.setattr(ctk, "StringVar", FakeVar)
-    monkeypatch.setattr(ctk, "BooleanVar", FakeVar)
-    monkeypatch.setattr("modules.plugins.schema_renderer.MouseWheelComboBox", Mock())
-    monkeypatch.setattr("modules.widgets.MouseWheelComboBox", Mock())
-    view.parent = Mock()
-    view._build_frames()
-    assert all(view.service_handles.values())
-    app._apply_settings()
-    return app, view
-
-
-def test_qt_settings_survive_a_tk_save_on_another_host(qtbot, store, monkeypatch):
+def test_host_settings_survive_saving_on_another_host(qtbot, store):
     host = panel(qtbot, **store.load())
     host.threads.setValue(7)
     host.workers.setValue(9)
@@ -66,12 +41,14 @@ def test_qt_settings_survive_a_tk_save_on_another_host(qtbot, store, monkeypatch
     host.links.setChecked(False)
     store.save({**host.preferences(), "confirm_before_posting": True})
 
-    tk, view = tk_settings(store, monkeypatch)
-    assert tk.var_service.get() == "pixhost.cc"
-    assert view.get_value("imagebam.com", "save_links") is True
-    assert not view.get_value("pixhost.cc", "save_links")
-    view.set_value("imx.to", "thumbnail_size", "250")
-    store.save(tk._gather_settings())
+    changed = panel(qtbot, **store.load())
+    assert changed.service.currentData() == "pixhost.cc"
+    assert not changed.links.isChecked()
+    choose(changed, "imagebam.com")
+    assert changed.links.isChecked()
+    choose(changed, "imx.to")
+    changed.fields["thumbnail_size"].setCurrentText("250")
+    store.save(changed.preferences())
 
     saved = store.load()
     assert saved["confirm_before_posting"] is True
@@ -90,44 +67,40 @@ def test_qt_settings_survive_a_tk_save_on_another_host(qtbot, store, monkeypatch
 
 
 @pytest.mark.parametrize("enabled", [False, True])
-def test_imagebam_save_links_controls_tk_output(qtbot, store, monkeypatch, tmp_path, enabled):
+def test_imagebam_saved_links_setting_controls_output(qtbot, store, window, tmp_path, enabled):
+    from tests_qt.test_window import image
+
     host = panel(qtbot, service="imagebam.com")
     assert not host.links.isChecked()
     host.links.setChecked(enabled)
     store.save(host.preferences())
-    tk, _ = tk_settings(store, monkeypatch)
-    group = FakeGroup("Batch", ["/Set/a.jpg"])
-    group.selected_template = "BBCode"
-    app = _output_app(tmp_path, [("/Set/a.jpg", "http://v/a", "http://t/a")])
-    app.settings = tk._gather_settings()
-    app.var_auto_copy.set(False)
-    UploaderApp.generate_group_output(app, group)
-    assert bool(list(Path(app.output_dir).glob("*_links.txt"))) is enabled
+    choose(window.host, "imagebam.com")
+    window.host.links.setChecked(store.load()["imagebam_links"])
+    path = image(tmp_path, "one.jpg")
+    window.view.add_group("Batch", [path], {})
+    window.start()
+    window.uploads.manager.finish(path)
+    qtbot.waitUntil(lambda: not window.uploads.busy)
+    assert len(window.uploads.files) == 1
+    assert bool(list((tmp_path / "output").glob("*_links.txt"))) is enabled
 
 
-def test_manual_vipr_id_survives_tk_validation_until_user_changes_gallery(
-    qtbot, store, monkeypatch
-):
+def test_manual_vipr_id_survives_until_the_user_changes_gallery(qtbot, store):
     host = panel(qtbot, service="vipr.im")
     host.fields["vipr_gal_id"].setText("345")
     store.save(host.preferences())
-    tk, view = tk_settings(store, monkeypatch)
-    plugin = view.service_plugins["vipr.im"]
-    assert plugin._gallery_id_from_config(tk._gather_settings()) == "345"
-    plugin.vipr_galleries_map["Another"] = "567"
-    view.set_value("vipr.im", "vipr_gallery_name", "Another")
-    assert plugin._gallery_id_from_config(tk._gather_settings()) == "567"
-    view.set_value("vipr.im", "vipr_gallery_name", "None")
-    store.save(tk._gather_settings())
+    edited = panel(qtbot, **store.load())
+    assert edited.plugin._gallery_id_from_config(edited.configuration()) == "345"
+    edited.select_gallery(GalleryRecord("vipr.im", "567", "Another"))
+    assert edited.plugin._gallery_id_from_config(edited.configuration()) == "567"
+    edited.fields["vipr_gal_id"].clear()
+    store.save(edited.preferences())
     restored = panel(qtbot, **store.load())
     assert restored.fields["vipr_gal_id"].text() == ""
 
 
-def test_unresolved_vipr_name_survives_until_explicit_resolution(qtbot, store, monkeypatch):
-    tk, view = tk_settings(store, monkeypatch)
-    tk.var_service.set("vipr.im")
-    view.set_value("vipr.im", "vipr_gallery_name", "Summer 2026")
-    store.save(tk._gather_settings())
+def test_unresolved_vipr_name_survives_until_explicit_resolution(qtbot, store):
+    store.save({"service": "vipr.im", "vipr_gallery_name": "Summer 2026", "vipr_gal_id": "0"})
     host = panel(qtbot, **store.load())
     assert not host.fields["vipr_gal_id"].text()
     assert host.preferences()["vipr_gallery_name"] == "Summer 2026"
@@ -164,7 +137,7 @@ def test_unresolved_vipr_name_survives_until_explicit_resolution(qtbot, store, m
     assert not issues() and host.preferences()["vipr_gallery_name"] == "None"
 
 
-def test_legacy_plain_fields_are_mapped_before_defaults(qtbot, store, monkeypatch):
+def test_legacy_plain_fields_are_mapped_before_defaults(qtbot, store):
     legacy = {
         "service": "pixhost.to",
         "content_type": "Adult",
@@ -177,15 +150,46 @@ def test_legacy_plain_fields_are_mapped_before_defaults(qtbot, store, monkeypatc
         "turbo_links": "true",
     }
     Path(store.filepath).write_text(json.dumps(legacy), encoding="utf-8")
-    tk, view = tk_settings(store, monkeypatch)
-    assert view.get_value("pixhost.cc", "content_type") == "Adult"
-    assert view.get_value("pixhost.cc", "thumbnail_size") == "250"
-    assert view.get_value("imagebam.com", "content_type") == "Safe"
-    assert not view.get_value("imagebam.com", "save_links")
-    assert not view.get_value("vipr.im", "save_links")
-    assert view.get_value("turboimagehost", "save_links") is True
-    store.save(tk._gather_settings())
+    migrated = panel(qtbot, **store.load())
+    assert migrated.service.currentData() == "pixhost.cc"
+    assert migrated.configuration()["content_type"] == "Adult"
+    assert migrated.configuration()["thumbnail_size"] == "250"
+    choose(migrated, "imagebam.com")
+    assert migrated.configuration()["content_type"] == "Safe"
+    assert not migrated.links.isChecked()
+    choose(migrated, "vipr.im")
+    assert not migrated.links.isChecked()
+    choose(migrated, "turboimagehost")
+    assert migrated.links.isChecked()
+    choose(migrated, "pixhost.cc")
+    store.save(migrated.preferences())
     host = panel(qtbot, **store.load())
     assert host.cover_count == 4 and host.links.isChecked()
     choose(host, "imx.to")
     assert not host.links.isChecked() and host.cover_count == 0
+
+
+@pytest.mark.parametrize(
+    ("service", "alias", "other"),
+    [
+        ("imx.to", "imx_gallery_id", "imagebam.com"),
+        ("imagebam.com", "imagebam_gallery_id", "turboimagehost"),
+        ("turboimagehost", "turbo_gallery_id", "imx.to"),
+    ],
+)
+def test_legacy_gallery_id_stays_with_the_original_service(qtbot, store, service, alias, other):
+    legacy = {"service": service, "gallery_id": "123", "auto_gallery": False}
+    Path(store.filepath).write_text(json.dumps(legacy), encoding="utf-8")
+    host = panel(qtbot, **store.load())
+    assert host.configuration()["gallery_id"] == "123"
+    choose(host, other)
+    assert not host.configuration().get("gallery_id")
+    assert alias not in host.configuration()
+    store.save(host.preferences())
+    saved = store.load()
+    assert saved[alias] == "123"
+    restored = panel(qtbot, **saved)
+    assert restored.service.currentData() == other
+    assert not restored.configuration().get("gallery_id")
+    choose(restored, service)
+    assert restored.configuration()["gallery_id"] == "123"

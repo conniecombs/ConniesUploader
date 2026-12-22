@@ -1,5 +1,7 @@
 # Local Qt beta parity audit
 
+> This is a historical 3.x report. Use the [4.0.0 desktop guide](../guides/DESKTOP.md) for current launch, build and test instructions.
+
 **December 21, 2026 · WorkingBranch · 3.2.0**
 
 Tk remains the default for this beta. The [final migration stage](../plans/PYSIDE6_UI_MIGRATION_PLAN.md#phase-5--retire-tk-and-move-to-400)

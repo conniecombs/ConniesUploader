@@ -15,6 +15,7 @@ import urllib.parse
 from typing import Dict, Any, List
 from .base import ImageHostPlugin
 from . import helpers
+from .. import config as app_config
 from ..imx_api import (
     ImxApiError,
     can_seed_gallery,
@@ -63,7 +64,7 @@ class ImxPlugin(ImageHostPlugin):
     def metadata(self) -> Dict[str, Any]:
         """Plugin metadata for IMX.to"""
         return {
-            "version": "3.2.0",
+            "version": app_config.APP_VERSION,
             "author": "Connie's Uploader Team",
             "description": "Upload images to IMX.to with gallery support, multiple thumbnail formats, and API-based uploads",
             "website": "https://imx.to",

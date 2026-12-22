@@ -39,7 +39,7 @@ def command():
         pythonw = executable.with_name("pythonw.exe")
         script = Path(__file__).resolve().parents[2] / "main.py"
         launcher = f'"{pythonw if pythonw.is_file() else executable}" "{script}"'
-    return f'{launcher} --ui qt -- "%1"'
+    return f'{launcher} -- "%1"'
 
 
 def _matches(registry, key, count, fields):
@@ -69,7 +69,7 @@ def installed_command(registry):
             if (
                 kind != registry.REG_SZ
                 or not isinstance(value, str)
-                or not value.endswith(' --ui qt -- "%1"')
+                or not value.endswith(('" -- "%1"', '" --ui qt -- "%1"'))
             ):
                 raise OSError("The Explorer command is not a Qt folder shortcut.")
             return value

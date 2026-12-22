@@ -232,8 +232,8 @@ class UploadManager:
         """End every unfinished file of a job the sidecar will no longer report on.
 
         Call with ``_jobs_lock`` held, then pass the returned queue items to
-        ``_deliver`` after releasing it: the UI queues are bounded and only the
-        Tk thread drains them, and the Tk thread takes ``_jobs_lock`` too.
+        ``_deliver`` after releasing it. The UI thread drains the queues and
+        takes ``_jobs_lock`` too. A blocked put could deadlock it.
         A file whose result already arrived only lost its closing "Done";
         every other unfinished file gets ``status_text`` (a failure or
         "Cancelled").
@@ -258,9 +258,8 @@ class UploadManager:
     def _deliver(self, items: List[Tuple[queue.Queue, Any]]) -> None:
         """Put collected items on the UI queues. Never call with ``_jobs_lock`` held.
 
-        A put waits for the Tk thread to make room, but gives up on a queue a
-        new upload replaced (start_upload swaps in a new result queue), since
-        nobody reads the old one any more.
+        When a bounded queue is full, wait for the UI to make room. Stop
+        waiting if a new upload replaces the queue and leaves it unread.
         """
         for target, item in items:
             while True:
@@ -296,8 +295,8 @@ class UploadManager:
         if self.bridge.send_cmd({"action": "cancel", "batch_id": batch_id}):
             return
         # Nothing will report these files any more: end them here so Stop
-        # always finishes the batch. Off the Tk thread, which drains the
-        # bounded queues these statuses go to.
+        # always finishes the batch. Keep delivery off the UI thread so
+        # it can continue draining the queues.
         logger.warning(f"Sidecar unreachable; cancelling batch {batch_id} locally")
         threading.Thread(
             target=self._cancel_unreachable_batch,
@@ -333,7 +332,7 @@ class UploadManager:
     ) -> str:
         """Submit a batch of groups to the persistent Go sidecar.
 
-        The UI supplies a generation and calls this on the Tk thread. Snapshot
+        The UI supplies a generation and calls this on the main thread. Snapshot
         its groups here so no worker needs to read a widget. Non-UI callers
         already pass plain groups that plugins can update in place.
         """

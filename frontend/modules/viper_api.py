@@ -3,37 +3,31 @@
 
 """Compatibility facade for the ViperGirls modules (split in v3.1.3).
 
-The implementation now lives in three modules:
-
-- ``modules.viper_storage``: posting targets, history, and scheduled posts on disk
-- ``modules.viper_client``: thread titles, login, replies, and the post scheduler
-- ``modules.viper_ui``: the posting-target and posting-history windows
-
-This module re-exports the functions, classes, and constants those modules
-define, plus ``SidecarBridge`` and the transport helpers, for older imports.
+This module re-exports the functions, classes and constants defined by
+``viper_storage`` and ``viper_client``, plus ``SidecarBridge`` and the
+transport helpers. The desktop dialogs live in ``ui_qt``.
 Values are bound at import time: read changed settings from the owning module.
 Assigning to a re-exported name here (for example ``monkeypatch.setattr(
 viper_api, "THREADS_FILE", ...)``) would not change the owning module, so it
-raises with the module to patch instead. Third-party imports such as
-``logger`` or ``messagebox`` are no longer available here.
+raises with the module to patch instead.
 """
 
-import re as _re
 import sys as _sys
 import types as _types
-from pathlib import Path as _Path
 
 from modules import viper_client as _viper_client
 from modules import viper_storage as _viper_storage
-from modules import viper_ui as _viper_ui
 
 _OWNERS = {}
-for _module in (_viper_storage, _viper_client, _viper_ui):
-    _source = _Path(_module.__file__).read_text(encoding="utf-8")
-    for _name in _re.findall(r"^(?:def|class) (\w+)|^(\w+)\s*=", _source, _re.M):
-        _name = _name[0] or _name[1]
+for _module in (_viper_storage, _viper_client):
+    # Frozen builds have module objects but no source files to inspect.
+    for _name, _value in vars(_module).items():
+        if _name in _OWNERS:
+            continue
+        if not _name.isupper() and getattr(_value, "__module__", None) != _module.__name__:
+            continue
         _OWNERS[_name] = _module.__name__
-        globals()[_name] = getattr(_module, _name)
+        globals()[_name] = _value
 
 # Imported names older callers reached through this module. Listed in
 # _OWNERS too, so a patch here is refused like any other re-export.

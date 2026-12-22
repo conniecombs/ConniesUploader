@@ -5,7 +5,7 @@
 
 Every load-modify-save on these JSON files runs under one process-wide lock
 (the UI thread, the AutoPoster, and the scheduler all write them) and writes
-through a uniquely named temp file. No network or Tk code lives here.
+through a uniquely named temp file. No network or UI code lives here.
 """
 
 from datetime import datetime, timezone

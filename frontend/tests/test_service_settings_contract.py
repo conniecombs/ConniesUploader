@@ -11,11 +11,9 @@ import pytest
 
 from modules import config
 from modules.credentials_manager import CredentialsManager
-from modules.plugins.imgur import ImgurPlugin
 from modules.plugins.turbo import TurboPlugin
 from modules.settings_manager import SettingsManager
 from modules.upload_manager import COVER_THUMBNAIL_OVERRIDES, UploadManager
-from modules.widgets import ServiceSettingsView
 
 
 @pytest.mark.unit
@@ -319,34 +317,3 @@ def test_turbo_http_request_sends_gallery_checkbox_when_creating_gallery():
     assert fields["galleryN"]["value"] == "Batch Gallery"
     assert fields["upload_id"]["value"] == "shared-upload-id"
     assert "album" not in fields
-
-
-@pytest.mark.unit
-def test_service_aliases_store_imgur_thumbnail_code_from_readable_label():
-    view = ServiceSettingsView.__new__(ServiceSettingsView)
-    view.service_plugins = {"imgur.com": ImgurPlugin()}
-
-    aliases = view.alias_config(
-        "imgur.com",
-        {"thumbnail_size": "Medium (320 px)", "content_type": "Safe"},
-    )
-
-    assert aliases["imgur_thumb"] == "m"
-
-
-@pytest.mark.unit
-def test_service_settings_view_accepts_legacy_pixhost_service_id():
-    class FakeVar:
-        def __init__(self):
-            self.value = ""
-
-        def set(self, value):
-            self.value = value
-
-    gallery_hash = FakeVar()
-    view = ServiceSettingsView.__new__(ServiceSettingsView)
-    view.service_handles = {"pixhost.cc": {"gallery_hash": gallery_hash}}
-
-    view.set_value("pixhost.to", "gallery_hash", "abc123")
-
-    assert gallery_hash.value == "abc123"

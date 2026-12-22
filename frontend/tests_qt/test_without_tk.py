@@ -6,24 +6,33 @@ from pathlib import Path
 import subprocess
 import sys
 
+import pytest
 
-def test_qt_can_open_without_tk(tmp_path):
+
+@pytest.mark.parametrize("blocked_log", [False, True])
+def test_qt_can_open_without_tk(tmp_path, blocked_log):
+    log = tmp_path / "test.log"
+    if blocked_log:
+        log.mkdir()
     env = os.environ.copy()
     for key in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME"):
         env[key] = str(tmp_path)
     env.update(
         PYTHONPATH=str(Path(__file__).resolve().parents[1]),
         QT_QPA_PLATFORM="offscreen",
+        CONNIESUPLOADER_UI="tk",
         PYTHON_KEYRING_BACKEND="keyring.backends.null.Keyring",
-        CONNIESUPLOADER_CRASH_LOG_FILE=str(tmp_path / "test.log"),
+        CONNIESUPLOADER_CRASH_LOG_FILE=str(log),
     )
     subprocess.run(
-        [sys.executable, "-B", str(Path(__file__).resolve()), "--ui", "qt", "first image.png"],
+        [sys.executable, "-B", str(Path(__file__).resolve()), "first image.png"],
         cwd=tmp_path,
         env=env,
         check=True,
         timeout=45,
     )
+    expected = tmp_path / ".conniesuploader" / "crash_log.log" if blocked_log else log
+    assert expected.is_file()
 
 
 if __name__ == "__main__":
@@ -60,6 +69,10 @@ if __name__ == "__main__":
     app.MainWindow = capture
     assert main.main() == 0
     (window,) = opened
+    assert QApplication.applicationVersion() == "4.0.0"
+    assert not window.windowIcon().pixmap(32).isNull()
+    assert window.tray.icon().cacheKey() == window.windowIcon().cacheKey()
+    assert window.windowTitle() == "Connie’s Uploader 4.0.0"
     assert window.host.service.count() == 6
     assert [Path(p).name for p in window.view.paths()] == ["first image.png"]
     assert not window.uploads.manager

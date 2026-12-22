@@ -18,7 +18,7 @@ from modules.upload_queue import UploadBatch
 
 
 def test_render_dependencies_do_not_import_a_toolkit(tmp_path):
-    # Run in a fresh process. Other tests import the Tk editor during collection.
+    # Run in a fresh process. Other tests may have already imported the UI.
     subprocess.run(
         [
             sys.executable,

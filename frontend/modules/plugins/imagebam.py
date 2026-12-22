@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 from bs4 import BeautifulSoup
 from .base import ImageHostPlugin
 from . import helpers
+from .. import config as app_config
 from ..result_matcher import MODE_UPLOAD_ORDER, resolve_from_result_page
 from ..upload_results import (
     UploadResult,
@@ -93,7 +94,7 @@ class ImageBamPlugin(ImageHostPlugin):
     def metadata(self) -> Dict[str, Any]:
         """Plugin metadata for ImageBam.com"""
         return {
-            "version": "3.2.0",
+            "version": app_config.APP_VERSION,
             "author": "Connie's Uploader Team",
             "description": "Upload images to ImageBam.com with optional authentication and CSRF-protected uploads",
             "website": "https://imagebam.com",

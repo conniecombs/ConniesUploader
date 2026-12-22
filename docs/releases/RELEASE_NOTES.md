@@ -2,7 +2,11 @@
 
 This directory contains release notes and publishing guidance for Connie's Uploader.
 
-## Latest Release
+## Version 4.0.0
+
+Read the [PySide6 desktop and upgrade notes](RELEASE_NOTES_v4.0.0.md).
+
+## Previous release
 
 **v3.2.0 - "Reliable Uploads & Python-Owned Parsing"**
 Release date: November 20, 2026

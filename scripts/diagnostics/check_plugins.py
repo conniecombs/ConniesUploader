@@ -7,6 +7,7 @@ Plugin Discovery Diagnostic Script
 Checks which plugins are being discovered and reports any errors.
 """
 
+import importlib
 import os
 import sys
 from pathlib import Path
@@ -33,12 +34,10 @@ for f in sorted(plugin_files):
 
 # Step 2: Try importing each plugin module
 print("\n[2] Testing plugin module imports...")
-import importlib
-
 failed_imports = []
 
 for plugin_file in sorted(plugin_files):
-    if plugin_file in ["base.py", "helpers.py", "schema_renderer.py", "__init__.py"]:
+    if plugin_file in ["base.py", "helpers.py", "__init__.py"]:
         continue
 
     module_name = plugin_file[:-3]  # Remove .py

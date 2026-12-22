@@ -69,9 +69,19 @@ def test_source_command_quotes_pythonw_script_and_one_folder(tmp_path, monkeypat
     monkeypatch.setattr(explorer, "sys", SimpleNamespace(executable=str(python)))
     script = Path(explorer.__file__).resolve().parents[2] / "main.py"
     assert script.is_file()
-    assert explorer.command() == f'"{pythonw}" "{script}" --ui qt -- "%1"'
+    assert explorer.command() == f'"{pythonw}" "{script}" -- "%1"'
     pythonw.unlink()
-    assert explorer.command() == f'"{python}" "{script}" --ui qt -- "%1"'
+    assert explorer.command() == f'"{python}" "{script}" -- "%1"'
+
+
+def test_beta_folder_shortcut_can_be_removed_after_upgrading():
+    registry = Registry()
+    explorer.install(registry)
+    previous = explorer.command().replace(' -- "%1"', ' --ui qt -- "%1"')
+    registry.keys[COMMAND][""] = (previous, registry.REG_SZ)
+    assert explorer.installed_command(registry) == previous
+    explorer.remove(registry, previous)
+    assert not registry.keys
 
 
 def test_lifecycle_defaults_to_no_and_rechecks_command_after_confirmation(monkeypatch):

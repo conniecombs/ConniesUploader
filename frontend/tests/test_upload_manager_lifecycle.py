@@ -211,7 +211,7 @@ def _manager_cancelling_locally(monkeypatch, file_count=20, bound=5):
 
     before = set(_cancel_threads())
     um.cancel_batch()
-    time.sleep(0.2)  # the local-cancel thread now waits for the Tk thread to drain
+    time.sleep(0.2)  # the local-cancel thread now waits for the UI thread to drain
     (cancel_thread,) = set(_cancel_threads()) - before
     return um, progress_q, files, cancel_thread
 
@@ -235,7 +235,7 @@ def _drain_until_done(progress, thread, timeout=10):
 
 def test_start_is_not_blocked_by_a_local_cancel_waiting_for_the_ui(monkeypatch):
     um, progress, _files, cancel_thread = _manager_cancelling_locally(monkeypatch)
-    # start_upload() on the Tk thread: a new result queue, then start_batch().
+    # start_upload() on the UI thread: a new result queue, then start_batch().
     um.result_queue = queue.Queue(maxsize=5)
     monkeypatch.setattr(um, "_dispatch_jobs", lambda *args, **kwargs: None)
     started = threading.Event()
@@ -246,7 +246,7 @@ def test_start_is_not_blocked_by_a_local_cancel_waiting_for_the_ui(monkeypatch):
 
     threading.Thread(target=tk_start, daemon=True).start()
 
-    # While the Tk thread is stuck it drains nothing, so the UI would freeze for good.
+    # While the UI thread is stuck it drains nothing, so the UI would freeze for good.
     assert started.wait(3.0), "start_batch() waited for _jobs_lock held by the cancel thread"
     _drain_until_done(progress, cancel_thread)  # let the cancel thread finish
 

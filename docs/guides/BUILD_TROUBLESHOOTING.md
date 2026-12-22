@@ -1,258 +1,128 @@
 # Build Troubleshooting Guide
 
-This guide covers source-run and packaged-build problems for Connie's Uploader.
+Connie's Uploader 4.0.0 uses PySide6 for every desktop build. Start in
+the repository root. For source runs and direct packaging, activate the
+virtual environment from [Development Setup](../CONTRIBUTING.md#development-setup).
 
-## Quick Rules
-
-- Source runs need a sidecar binary in the repo root: `uploader.exe` on Windows or `uploader` on Linux/macOS.
-- Packaged releases bundle the Go sidecar inside the final PyInstaller executable.
-- Use the build scripts before hand-writing PyInstaller commands.
-- If you do build manually, mirror the current build script exactly.
-
-## Supported Toolchain
-
-Local builds:
-
-- Python 3.11 or newer. The Windows build script accepts Python 3.11 through 3.13.
-- Go 1.26 or newer (`backend/go.mod` declares `go 1.26.0`).
-
-CI/release workflows currently use:
-
-- Python 3.11
-- Go 1.26.5
+| Symptom | First check |
+| --- | --- |
+| An import fails or no window appears | [Python and Qt](#python-and-qt) |
+| The app opens but cannot start the engine | [Source sidecar](#source-sidecar) |
+| The build reports missing or unexpected files | [Package verification](#package-verification) |
+| A host is missing | [Plugin discovery](#plugin-discovery) |
+| A local archive build refuses to start | [Local test archives](#local-test-archives) |
 
 ## Preferred Build Commands
 
-Windows:
+Use Python 3.11 through 3.13 and Go 1.26.10 or newer with the platform
+scripts. The Go module declares Go 1.26.0. CI and release workflows use
+Python 3.11 and Go 1.26.x.
 
-```batch
-build_uploader.bat --clean
-```
+Close the app first. The Windows build script can forcibly close running
+copies of `ConniesUploader.exe`. Choose one command for your platform.
 
-Linux/macOS:
+| Environment | Command |
+| --- | --- |
+| Windows PowerShell | `.\build_uploader.bat --ci` |
+| Linux or macOS | `./build.sh` |
+| Prepared Python environment with Go on PATH | `python scripts/maintenance/package_app.py` |
+| Make | `make build` |
+
+The Windows `--ci` flag skips the final pause and opening the output
+folder. Both platform scripts set up the root `venv` and can install
+missing tools. The Windows script can install Python 3.11.9 for the
+current user on 64-bit Windows and portable Go under `.build-tools/`.
+For manual installation, see [Python](https://www.python.org/downloads/)
+and [Go](https://go.dev/dl/).
+
+All of these builds call the [shared packager](../../scripts/maintenance/package_app.py).
+It compiles the Go engine, runs the [PyInstaller recipe](../../packaging/desktop.spec)
+and verifies the executable. The recipe obtains the application version
+from the packager for Windows file properties and macOS Finder.
+Look for `dist/ConniesUploader.exe` on Windows or `dist/ConniesUploader`
+on Linux and macOS.
+
+## Python and Qt
+
+For a missing `PySide6` or `shiboken6` import, check the active interpreter,
+install the pinned packages and verify Qt Widgets loads.
 
 ```bash
-./build.sh --clean
+python -c "import sys; print(sys.executable, sys.version)"
+python -m pip install -r frontend/requirements.txt
+python -m pip check
+python -c "from PySide6 import QtWidgets, __version__; print(__version__)"
 ```
 
-Makefile:
+If the environment contains conflicting packages, create a fresh virtual
+environment with a supported interpreter and repeat the install. Keep the
+original environment until the replacement works.
+
+If imports succeed but Qt cannot initialize a platform plugin, check for
+overrides such as `QT_PLUGIN_PATH` and `QT_QPA_PLATFORM` in the launching
+shell. The Qt tests use `offscreen` by default. A desktop launch needs a
+visible platform and a graphical session. For a detailed plugin loading
+trace, run `python main.py` with `QT_DEBUG_PLUGINS=1` in a temporary shell.
+
+On Ubuntu, the CI jobs install these libraries for Qt.
 
 ```bash
-make clean
-make build
+sudo apt-get update
+sudo apt-get install -y libegl1 libxkbcommon-x11-0 libxcb-cursor0
 ```
 
-Non-interactive Windows CI-style build:
+## Source Sidecar
 
-```batch
-build_uploader.bat --ci
-```
+The source window can open before the engine is built. If the engine
+cannot be found, check `go version` and build the sidecar in the
+repository root. Repeat after changes to the Go code or after cleanup.
 
-## Source Run: Sidecar Not Found
-
-### Symptoms
-
-When running `python main.py` from the repo root, or `cd frontend && python main.py`, logs show:
-
-```text
-Sidecar executable 'uploader.exe' was not found
-```
-
-### Meaning
-
-This is expected if you start from source before building the Go sidecar. The Python GUI can open, but uploads cannot run until the sidecar exists.
-
-### Fix
-
-Windows:
+On Windows, use PowerShell.
 
 ```powershell
 cd backend
-go build -ldflags="-s -w" -o ../uploader.exe .
+go build -trimpath -ldflags="-s -w" -o ../uploader.exe .
 cd ..
-cd frontend
-python main.py
 ```
 
-Linux/macOS:
+On Linux or macOS, use the executable name without the extension.
 
 ```bash
 cd backend
-go build -ldflags="-s -w" -o ../uploader .
+go build -trimpath -ldflags="-s -w" -o ../uploader .
 cd ..
-cd frontend
-python main.py
 ```
 
-You can inspect lookup paths with:
+Verify the path and launch the source app.
 
 ```bash
 python scripts/diagnostics/check_sidecar_location.py
+python main.py
 ```
 
-## Packaged EXE: Sidecar Missing
+Packaged builds contain their own engine. The source path check cannot
+inspect a packaged executable.
 
-### Symptoms
+## Package Verification
 
-- Uploads fail immediately in `dist/ConniesUploader.exe`.
-- Build verification says `uploader.exe` was not bundled.
-- Packaged executable is unexpectedly tiny.
+Run `python scripts/maintenance/package_app.py` from the prepared environment
+to see the full build output. Wait for `Verified PySide6 package and embedded
+sidecar`. An executable left behind after a verification failure can be
+incomplete.
 
-### Fix
+| Verification error | What to check |
+| --- | --- |
+| Missing `uploader.exe` or `uploader` | Check the Go build log. The packager adds the compiled binary at the archive root. |
+| Missing `PySide6.QtWidgets` or Qt Widgets library | Run the [Qt import check](#python-and-qt) in the same environment used to build. |
+| Missing platform driver | Check for `qwindows.dll` on Windows, `libqcocoa.dylib` on macOS or `libqxcb.so` on Linux. Rebuild on the target OS with its native Qt installation. |
+| Missing `logo.png` or incorrect app icon | Check the [packaging assets](REPOSITORY_LAYOUT.md#packaging-assets). After editing `logo.svg`, run `python scripts/maintenance/render_icons.py` and rebuild. |
+| Missing a host module | Check [plugin discovery](#plugin-discovery). |
+| Unexpected legacy UI files | Check the named modules for old imports. The verifier rejects the retired toolkit and its runtime files. Rebuild from current sources with the shared packager. |
 
-Run:
+## Plugin Discovery
 
-```batch
-build_uploader.bat --clean
-```
-
-The Windows build script verifies that:
-
-- `uploader.exe` exists before PyInstaller runs.
-- `uploader.exe` is present inside the PyInstaller archive.
-- `_tkinter.pyd`, Tcl/Tk runtime data, `tcl86t.dll`, `tk86t.dll`, and tkinterdnd2 assets are bundled.
-
-The release workflow uses a minimum final executable threshold of 15 MB to catch obviously incomplete packages. Do not rely on old 40-50 MB size expectations; stripped Go binaries and dependency changes can make final size vary.
-
-## Manual Windows PyInstaller Build
-
-Use this only for debugging. The command should include local hooks, tkinterdnd2 assets, plugin submodules, and explicit active plugin imports.
-
-```batch
-cd backend
-go build -ldflags="-s -w" -o ../uploader.exe .
-cd ..
-
-pyinstaller ^
-  --noconsole ^
-  --onefile ^
-  --clean ^
-  --noupx ^
-  --name "ConniesUploader" ^
-  --icon "packaging/logo.ico" ^
-  --add-data "uploader.exe;." ^
-  --add-data "packaging/logo.ico;." ^
-  --additional-hooks-dir "packaging/pyinstaller_hooks" ^
-  --collect-all tkinterdnd2 ^
-  --collect-submodules modules.plugins ^
-  --hidden-import modules.plugins.imx ^
-  --hidden-import modules.plugins.pixhost ^
-  --hidden-import modules.plugins.vipr ^
-  --hidden-import modules.plugins.turbo ^
-  --hidden-import modules.plugins.imagebam ^
-  --hidden-import modules.plugins.imgur ^
-  --workpath build ^
-  --distpath dist ^
-  --specpath packaging ^
-  frontend/main.py
-```
-
-If a new active plugin is added, update this command, `build_uploader.bat`, `build.sh`, `Makefile`, `.github/workflows/release.yml`, and `frontend/tests/test_build_contract.py`.
-
-## Manual Linux/macOS PyInstaller Build
-
-```bash
-cd backend
-go build -ldflags="-s -w" -o ../uploader .
-cd ..
-
-pyinstaller \
-  --noconsole \
-  --onefile \
-  --clean \
-  --name "ConniesUploader" \
-  --add-binary "uploader:." \
-  --add-data "packaging/logo.ico:." \
-  --additional-hooks-dir "packaging/pyinstaller_hooks" \
-  --collect-all tkinterdnd2 \
-  --collect-submodules modules.plugins \
-  --hidden-import modules.plugins.imx \
-  --hidden-import modules.plugins.pixhost \
-  --hidden-import modules.plugins.vipr \
-  --hidden-import modules.plugins.turbo \
-  --hidden-import modules.plugins.imagebam \
-  --hidden-import modules.plugins.imgur \
-  --workpath build \
-  --distpath dist \
-  --specpath packaging \
-  frontend/main.py
-```
-
-## EXE Crashes Importing `_tkinter`
-
-### Symptoms
-
-The executable shows an unhandled exception like:
-
-```text
-ImportError: DLL load failed while importing _tkinter
-```
-
-### Meaning
-
-PyInstaller did not bundle the Python Tkinter extension or the Tcl/Tk runtime correctly.
-
-### Fix
-
-1. Rebuild with the current script:
-
-```batch
-build_uploader.bat --clean
-```
-
-2. Confirm `packaging/pyinstaller_hooks/` exists and the build command includes:
-
-```text
---additional-hooks-dir "packaging/pyinstaller_hooks"
-```
-
-3. Let the build script run its archive verification. It checks for:
-
-- `_tkinter.pyd`
-- `_tcl_data`
-- `_tk_data`
-- `tcl86t.dll`
-- `tk86t.dll`
-
-If any of those checks fail, recreate the virtual environment and rebuild.
-
-```batch
-rmdir /s /q venv
-build_uploader.bat --clean
-```
-
-## EXE Crashes Importing `tkinter.tix`
-
-### Symptoms
-
-The traceback mentions `tkinterdnd2`, `TkinterDnD.py`, and `tkinter.tix`.
-
-### Meaning
-
-An old `tkinterdnd2` version is installed.
-
-### Fix
-
-```batch
-pip install -r frontend/requirements.txt
-build_uploader.bat --clean
-```
-
-`frontend/requirements.txt` should pin:
-
-```text
-tkinterdnd2==0.5.0
-```
-
-## Plugins Missing In Packaged Build
-
-### Symptoms
-
-- The app starts, but services are missing.
-- Logs show plugin import failures.
-- The service dropdown has fewer than the expected active services.
-
-### Expected Active Plugins
+Run `python scripts/diagnostics/check_plugins.py` and check the list loaded
+by `PluginManager`. A 4.0.0 build ships six services.
 
 - `imagebam.com`
 - `imgur.com`
@@ -261,138 +131,56 @@ tkinterdnd2==0.5.0
 - `turboimagehost`
 - `vipr.im`
 
-### Fix
+Resolve source import errors first. The packager collects `modules.plugins`
+and checks the six host modules inside the executable. When adding a host,
+update the verifier and its tests as described in the
+[contributor guide](../CONTRIBUTING.md#adding-or-updating-image-hosts).
 
-Ensure the PyInstaller command includes:
+## Local Test Archives
 
-```text
---collect-submodules modules.plugins
---hidden-import modules.plugins.imx
---hidden-import modules.plugins.pixhost
---hidden-import modules.plugins.vipr
---hidden-import modules.plugins.turbo
---hidden-import modules.plugins.imagebam
---hidden-import modules.plugins.imgur
-```
-
-Then run:
+Choose a new directory. The helper refuses to overwrite an existing
+destination, even an empty one.
 
 ```bash
-python scripts/diagnostics/check_plugins.py
+python scripts/maintenance/package_app.py --bundle-dir build/local-v4
 ```
 
-## Python Not Found
-
-### Windows
-
-`build_uploader.bat` can install Python 3.11.9 for the current user on 64-bit Windows if no compatible Python is found.
-
-For manual setup, install Python from [python.org](https://www.python.org/downloads/) and enable the Python launcher.
-
-### Linux/macOS
-
-Install Python with your system package manager or pyenv. Then recreate the venv:
-
-```bash
-python -m venv venv
-source venv/bin/activate
-pip install -r frontend/requirements.txt
-```
-
-## Go Not Found
-
-### Windows
-
-`build_uploader.bat` can install a portable Go toolchain under `.build-tools/` if no compatible Go is found; the required minimum is Go 1.26.
-
-### Linux/macOS
-
-Install Go from [go.dev](https://go.dev/dl/) or your package manager.
-
-Verify:
-
-```bash
-go version
-(cd backend && go mod download)
-(cd backend && go build -ldflags="-s -w" -o ../uploader .)
-```
-
-## Dependency Installation Fails
-
-Recreate the virtual environment:
-
-Windows:
-
-```batch
-rmdir /s /q venv
-python -m venv venv
-call venv\Scripts\activate
-python -m pip install --upgrade pip
-pip install -r frontend/requirements.txt
-```
-
-Linux/macOS:
-
-```bash
-rm -rf venv
-python -m venv venv
-source venv/bin/activate
-python -m pip install --upgrade pip
-pip install -r frontend/requirements.txt
-```
-
-The pip “new release available” notice is informational and does not mean the build failed.
+This mode builds in a temporary directory. The destination receives a
+runnable folder, a ZIP on Windows or a `.tar.gz` elsewhere, and an adjacent
+`.sha256` file. The folder contains `BUILD.txt` with package versions and
+bundled Qt files, plus `SHA256SUMS.txt` for the individual files. Save any
+archives you need outside `build/` before cleanup.
 
 ## Build Cleanup
 
-Use:
+Save your work and close the app before cleaning. Preview the affected
+files first.
 
 ```bash
 python scripts/maintenance/clean_generated.py --dry-run
-python scripts/maintenance/clean_generated.py
 ```
 
-The cleanup helper removes generated build/test artifacts such as:
-
-- `.coverage`, `.coverage.*`
-- `htmlcov/`
-- `build/`
-- `dist/`
-- `.pytest_cache/`
-- `uploader`, `uploader.exe`
-- `packaging/ConniesUploader.spec`
-- `crash_log*.log`
-
-It leaves user data alone unless explicitly told otherwise.
+Run the same command without `--dry-run` only when ready to remove those
+artifacts. This includes `build/`, `dist/`, the source engine, generated
+specs, coverage output, caches and crash logs. On Windows, cleanup can
+forcibly close all running copies of `ConniesUploader.exe`. The Windows
+build script's `--clean` option also deletes the root `venv`. See the
+[repository layout](REPOSITORY_LAYOUT.md#local-user-data) for user data
+locations.
 
 ## Verification Checklist
 
-Before distributing a build:
-
-- [ ] Build completed with the platform script.
-- [ ] Sidecar binary was built.
-- [ ] Packaged executable was created.
-- [ ] Archive verification found the sidecar.
-- [ ] Archive verification found Tk/Tcl runtime files on Windows.
-- [ ] Plugins load and show six active services.
-- [ ] Source or packaged startup does not print import errors to the terminal or `crash_log.log`.
-- [ ] The in-app Activity panel records upload activity, and `Hide` keeps it hidden until `View > Show Activity` is selected.
-- [ ] A one-file upload works.
-- [ ] Drag and drop works.
-- [ ] Gallery Manager opens.
-- [ ] Template Editor opens.
+- [ ] Confirm the packager verified the executable. For a bundle, launch a freshly extracted copy.
+- [ ] Open **Tools → Diagnostics** and check the version, platform and six loaded plugins.
+- [ ] Drop a folder into the queue and run **Check upload** without sending files.
+- [ ] Open **Tools → Gallery manager** and **Tools → Template editor**.
+- [ ] Use a local fixture or approved test account to check a small upload, Activity and saved output. Keep scheduled posting off.
 
 ## What To Include In A Bug Report
 
-Include:
-
-- Build command used.
-- Whether this is a source run or packaged executable.
-- Operating system.
-- Python version.
-- Go version.
-- Final executable size, if packaged.
-- `python scripts/diagnostics/check_sidecar_location.py` output for source-run sidecar issues.
-- Relevant terminal output or `crash_log.log` details.
-- Relevant Activity panel text or screenshots, if upload activity is involved.
-- Screenshot of the error dialog, if present.
+Include the failing command, source or packaged mode, operating system,
+Python and Go versions, and the first relevant error. If the app opens,
+review the report under **Tools → Diagnostics**. Attach the sidecar path
+check for source lookup failures or the verification error for package
+failures. Remove private paths, credentials, cookies, image links and post
+text from any logs or screenshots before sharing them.

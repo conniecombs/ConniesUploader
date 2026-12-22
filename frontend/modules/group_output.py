@@ -131,7 +131,7 @@ def render_output(
     upload_date: str | None = None,
     preview_image_count: int | None = None,
 ) -> RenderedGroup:
-    """Render a completed batch, or use prepared image triples for previews and Tk rows."""
+    """Render a completed batch or a preview with prepared image triples."""
     service_id = config.normalize_service_id(settings.get("service", ""))
     if images is None:
         batch = group.batch

@@ -15,7 +15,6 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")
 
 from modules import template_manager  # noqa: E402
 from modules.template_manager import (  # noqa: E402
-    TemplateEditor,
     TemplateManager,
     TemplateValidationError,
 )
@@ -1035,46 +1034,6 @@ class TestTemplateManagerAdvanced:
 
             assert "[iframe]https://example.com[/iframe]" in result
 
-    def test_preview_html_contains_rendered_and_raw_output(self):
-        preview = TemplateEditor.build_preview_html(
-            "[url=https://example.com][img]thumb.jpg[/img][/url]",
-            "BBCode",
-            "200",
-        )
-
-        assert "Rendered Preview" in preview
-        assert "Raw Generated Output" in preview
-        assert '<a href="https://example.com">' in preview
-        assert "[url=https://example.com]" in preview
-
-    def test_editor_toolbar_uses_resolved_output_format(self):
-        class FakeVar:
-            def __init__(self, value):
-                self.value = value
-
-            def get(self):
-                return self.value
-
-        with tempfile.TemporaryDirectory() as temp_dir:
-            templates_file = Path(temp_dir) / "templates.json"
-            mgr = TemplateManager(str(templates_file))
-            editor = TemplateEditor.__new__(TemplateEditor)
-            editor.mgr = mgr
-            editor.fmt = FakeVar("ViperGirls Gallery Post")
-            editor.current_template_name = "ViperGirls Gallery Post"
-            editor.txt = _FakeText(mgr.get_template("ViperGirls Gallery Post"))
-
-            assert TemplateEditor.get_tags(editor, "Bold") == ("[b]", "[/b]")
-            assert TemplateEditor.get_tags(editor, "Color", "#ff0000") == (
-                "[color=#ff0000]",
-                "[/color]",
-            )
-
-            editor.fmt = FakeVar("HTML")
-            editor.current_template_name = "HTML"
-            editor.txt = _FakeText(mgr.get_template("HTML"))
-            assert TemplateEditor.get_tags(editor, "Bold") == ("<b>", "</b>")
-
     def test_template_warnings_flag_html_in_bbcode_forum_templates(self):
         with tempfile.TemporaryDirectory() as temp_dir:
             templates_file = Path(temp_dir) / "templates.json"
@@ -1088,32 +1047,6 @@ class TestTemplateManagerAdvanced:
             assert warnings
             assert "treated as BBCode" in warnings[0]
             assert mgr.template_warnings("HTML", "<span>Fine</span>\n#all_images#") == []
-
-    def test_placeholder_categories_cover_all_supported_hash_placeholders(self):
-        categorized = {
-            match.group(1)
-            for value in TemplateEditor.supported_placeholder_values()
-            for match in TemplateManager.HASH_PLACEHOLDER_PATTERN.finditer(value)
-        }
-        image_labels = {label for label, _value in TemplateEditor.PLACEHOLDER_CATEGORIES["Images"]}
-        cover_labels = [
-            label
-            for label, _value in TemplateEditor.PLACEHOLDER_CATEGORIES["Images"]
-            if "Cover" in label
-        ]
-
-        assert categorized <= TemplateManager.ALLOWED_PLACEHOLDERS
-        assert "cover_image" in categorized
-        assert "cover_images" in categorized
-        assert "cover_count" in categorized
-        assert "folder_size" in categorized
-        assert "cover_url" not in categorized
-        assert "Cover{s}" in image_labels
-        assert "Folder Size" in image_labels
-        assert ("Folder Size", "#folder_size#") in TemplateEditor.PLACEHOLDER_CATEGORIES["Images"]
-        assert ("Folder Size", "#folder_size#") in TemplateEditor.PLACEHOLDER_CATEGORIES["Batch"]
-        assert cover_labels == ["All Covers", "Cover{s}", "Cover Count", "Cover Loop"]
-        assert "#cover_image#" in TemplateEditor.supported_placeholder_values()
 
     def test_direct_image_placeholders_resolve_when_used_in_template_body(self):
         with tempfile.TemporaryDirectory() as temp_dir:
@@ -1132,127 +1065,6 @@ class TestTemplateManagerAdvanced:
 
             assert result == "viewer1|thumb1|direct1"
 
-    def test_preview_output_uses_current_editor_template_and_preview_context(
-        self, tmp_path, monkeypatch
-    ):
-        class FakeText:
-            def __init__(self, content):
-                self.content = content
-
-            def get(self, *_args):
-                return self.content
-
-        class FakeVar:
-            def __init__(self, value):
-                self.value = value
-
-            def get(self):
-                return self.value
-
-        errors = []
-        warnings = []
-        monkeypatch.setattr(
-            template_manager.messagebox,
-            "showerror",
-            lambda title, message: errors.append((title, message)),
-        )
-        monkeypatch.setattr(
-            template_manager.messagebox,
-            "showwarning",
-            lambda title, message: warnings.append((title, message)),
-        )
-
-        image_one = tmp_path / "first image.jpg"
-        image_two = tmp_path / "second.jpg"
-        image_one.write_bytes(b"one")
-        image_two.write_bytes(b"two")
-        mgr = TemplateManager(str(tmp_path / "templates.json"))
-        editor = TemplateEditor.__new__(TemplateEditor)
-        editor.mgr = mgr
-        editor.txt = FakeText(
-            (
-                "#batch_name#|#service#|#thread_name#|#thread_id#|#folder_size#|#thumb_size#\n"
-                "[for image separator=space]#image_url#[/for]"
-            )
-        )
-        editor.fmt = FakeVar("Preview Custom")
-        editor.current_template_name = "Preview Custom"
-        editor.data_callback = lambda: (
-            [str(image_one), str(image_two)],
-            "Preview Batch",
-            "180",
-        )
-
-        preview = TemplateEditor._build_preview_output(editor)
-
-        assert errors == []
-        assert warnings == []
-        assert preview is not None
-        raw, fmt, size = preview
-        assert fmt == "BBCode"
-        assert size == "180"
-        assert raw.startswith("Preview Batch|preview|Preview Thread|PREV_THREAD|6 B|180\n")
-        assert "first%20image.jpg" in raw
-        assert "second.jpg" in raw
-
-    def test_preview_output_accepts_cover_count_from_callback(self, tmp_path, monkeypatch):
-        class FakeText:
-            def __init__(self, content):
-                self.content = content
-
-            def get(self, *_args):
-                return self.content
-
-        class FakeVar:
-            def __init__(self, value):
-                self.value = value
-
-            def get(self):
-                return self.value
-
-        monkeypatch.setattr(template_manager.messagebox, "showerror", lambda *_args: None)
-        monkeypatch.setattr(template_manager.messagebox, "showwarning", lambda *_args: None)
-
-        image_one = tmp_path / "cover.jpg"
-        image_two = tmp_path / "standard.jpg"
-        image_one.write_bytes(b"cover")
-        image_two.write_bytes(b"standard")
-        mgr = TemplateManager(str(tmp_path / "templates.json"))
-        editor = TemplateEditor.__new__(TemplateEditor)
-        editor.mgr = mgr
-        editor.txt = FakeText("#cover_images#\n--\n#all_images#")
-        editor.fmt = FakeVar("Preview Custom")
-        editor.current_template_name = "Preview Custom"
-        editor.data_callback = lambda: (
-            [str(image_one), str(image_two)],
-            "Preview Batch",
-            "180",
-            1,
-        )
-
-        preview = TemplateEditor._build_preview_output(editor)
-
-        assert preview is not None
-        raw, _fmt, _size = preview
-        cover_part, all_images_part = raw.split("\n--\n")
-        assert "cover.jpg" in cover_part
-        assert "standard.jpg" in all_images_part
-        assert "cover.jpg" not in all_images_part
-
-    def test_preview_without_data_callback_reports_empty_state(self, monkeypatch):
-        warnings = []
-        monkeypatch.setattr(
-            template_manager.messagebox,
-            "showwarning",
-            lambda title, message: warnings.append((title, message)),
-        )
-        editor = TemplateEditor.__new__(TemplateEditor)
-        editor.data_callback = None
-
-        assert TemplateEditor._build_preview_output(editor) is None
-        assert warnings
-        assert "Preview needs files" in warnings[0][1]
-
 
 THREE_IMAGES = [
     ("viewer1", "thumb1", "direct1"),
@@ -1265,12 +1077,12 @@ THREE_IMAGES = [
 class TestTemplateLoopLayout:
     def test_line_breaks_next_to_loop_tags_are_layout_not_content(self, tmp_path):
         mgr = TemplateManager(str(tmp_path / "templates.json"))
-        snippets = dict(TemplateEditor.PLACEHOLDER_CATEGORIES["Images"])
+        loop = "[for image separator=%s]\n[url=#image_url#][img]#thumb_url#[/img][/url]\n[/for]"
         block = "[url=viewer{0}][img]thumb{0}[/img][/url]"
         blocks = [block.format(index) for index in range(1, 4)]
 
-        mgr.templates["Newline"] = snippets["Loop: Newline"]
-        mgr.templates["Blank"] = snippets["Loop: Blank Line"]
+        mgr.templates["Newline"] = loop % "newline"
+        mgr.templates["Blank"] = loop % "blankline"
         mgr.templates["Space"] = (
             "[for image separator=space]\n[url=#image_url#][img]#thumb_url#[/img][/url]\n[/for]"
         )
@@ -1420,43 +1232,6 @@ class TestTemplateConditionsMatchRender:
             mgr.set_template("Legacy", "[url={viewer}][img]{thumb}[/img][/url]")
 
 
-class _FakeVar:
-    def __init__(self, value=""):
-        self.value = value
-
-    def get(self):
-        return self.value
-
-    def set(self, value):
-        self.value = value
-
-
-class _FakeText:
-    def __init__(self, content=""):
-        self.content = content
-
-    def get(self, *_args):
-        return self.content + "\n"
-
-    def delete(self, *_args):
-        self.content = ""
-
-    def insert(self, _index, value):
-        self.content = value + self.content
-
-
-class _FakeCombo:
-    def __init__(self):
-        self.values = []
-        self.value = ""
-
-    def configure(self, **kwargs):
-        self.values = kwargs.get("values", self.values)
-
-    def set(self, value):
-        self.value = value
-
-
 IMAGE_BLOCKS = {
     "BBCode": "[url=viewer1][img]thumb1[/img][/url]",
     "Markdown": "[![Image](thumb1)](viewer1)",
@@ -1512,34 +1287,6 @@ class TestCustomTemplateOutputFormat:
         assert mgr.resolve_output_format(name) == expected
         assert mgr.resolve_output_format(name, content) == expected
         assert IMAGE_BLOCKS[expected] in mgr.apply(name, {}, THREE_IMAGES[:1])
-
-    def test_preview_and_toolbar_use_the_detected_format(self, tmp_path, monkeypatch):
-        monkeypatch.setattr(template_manager.messagebox, "showerror", lambda *_args: None)
-        monkeypatch.setattr(template_manager.messagebox, "showwarning", lambda *_args: None)
-        image = tmp_path / "a.jpg"
-        image.write_bytes(b"a")
-        mgr = TemplateManager(str(tmp_path / "templates.json"))
-        mgr.duplicate_template("HTML", "Web copy")
-        editor = TemplateEditor.__new__(TemplateEditor)
-        editor.mgr = mgr
-        editor.txt = _FakeText(mgr.get_template("Web copy"))
-        editor.fmt = _FakeVar("Web copy")
-        editor.current_template_name = "Web copy"
-        editor.data_callback = lambda: ([str(image)], "Batch", "180", 0)
-
-        raw, output_format, size = TemplateEditor._build_preview_output(editor)
-        page = TemplateEditor.build_preview_html(raw, output_format, size)
-
-        assert output_format == "HTML"
-        assert '<a href="file:///' in raw
-        assert "[url=" not in raw
-        assert '<a href="http://localhost/preview">Click here for Gallery</a>' in page
-        assert TemplateEditor.get_tags(editor, "Bold") == ("<b>", "</b>")
-
-        editor.txt = _FakeText("[Gallery](#gallery_link#)\n#all_images#")
-        assert TemplateEditor.get_tags(editor, "Bold") == ("**", "**")
-        _raw, output_format, _size = TemplateEditor._build_preview_output(editor)
-        assert output_format == "Markdown"
 
 
 def _read_json(path):
@@ -1801,30 +1548,6 @@ class TestTemplateFileRobustness:
         assert tm.get_template("A") == "first #all_images#"
 
 
-def _make_editor(mgr, name="BBCode", category=None):
-    """A TemplateEditor wired to fake widgets, in the state __init__ leaves it in."""
-    editor = TemplateEditor.__new__(TemplateEditor)
-    editor.mgr = mgr
-    editor.data_callback = None
-    editor.update_callback = None
-    editor.initial_mode = name
-    editor.current_template_name = ""
-    editor.loaded_content = ""
-    editor.last_preview_output = ""
-    editor.fmt = _FakeVar(name)
-    editor.saved_tmpl_var = _FakeVar(name)
-    editor.template_search_var = _FakeVar("")
-    editor.template_category_var = _FakeVar(category or mgr.CATEGORY_ALL)
-    editor.cb_fmt = _FakeCombo()
-    editor.cb_saved = _FakeCombo()
-    editor.cb_category = _FakeCombo()
-    editor.template_empty_label = _FakeCombo()
-    editor.txt = _FakeText()
-    editor._load_template_content(name)
-    return editor
-
-
-@pytest.mark.unit
 class TestBuiltinTemplatesStay:
     def test_builtin_templates_cannot_be_deleted_or_renamed(self, tmp_path):
         path = tmp_path / "templates.json"
@@ -1854,176 +1577,6 @@ class TestBuiltinTemplatesStay:
         restarted = TemplateManager(str(path)).get_all_templates()
         assert "Mine" not in restarted
         assert "Yours" not in restarted
-
-    def test_editor_delete_offers_to_reset_an_edited_builtin(self, tmp_path, monkeypatch):
-        path = tmp_path / "templates.json"
-        mgr = TemplateManager(str(path))
-        mgr.set_template("BBCode", "edited #all_images#")
-        editor = _make_editor(mgr, "BBCode")
-        questions = []
-        monkeypatch.setattr(
-            template_manager.messagebox,
-            "askyesno",
-            lambda _title, message: questions.append(message) or True,
-        )
-        monkeypatch.setattr(template_manager.messagebox, "showinfo", lambda *_args: None)
-
-        editor.delete_current()
-
-        assert len(questions) == 1 and "built-in" in questions[0]
-        assert mgr.get_template("BBCode") == mgr.defaults["BBCode"]
-        assert _read_json(path)["BBCode"] == mgr.defaults["BBCode"]
-        assert editor.current_template_name == "BBCode"
-        assert editor._editor_content() == mgr.defaults["BBCode"]
-
-    def test_editor_delete_or_rename_of_an_unchanged_builtin_only_explains(
-        self, tmp_path, monkeypatch
-    ):
-        mgr = TemplateManager(str(tmp_path / "templates.json"))
-        editor = _make_editor(mgr, "Reddit Markdown")
-        infos = []
-
-        def unexpected(*_args, **_kwargs):
-            raise AssertionError("should not ask")
-
-        monkeypatch.setattr(template_manager.messagebox, "askyesno", unexpected)
-        monkeypatch.setattr(template_manager.ctk, "CTkInputDialog", unexpected)
-        monkeypatch.setattr(
-            template_manager.messagebox,
-            "showinfo",
-            lambda _title, message: infos.append(message),
-        )
-
-        editor.delete_current()
-        editor.rename_current()
-
-        assert len(infos) == 2
-        assert all("built-in" in message and "Duplicate" in message for message in infos)
-        assert mgr.get_template("Reddit Markdown") == mgr.defaults["Reddit Markdown"]
-
-
-class _FakeInputDialog:
-    answer = ""
-
-    def __init__(self, **_kwargs):
-        pass
-
-    def get_input(self):
-        return self.answer
-
-
-@pytest.mark.unit
-class TestTemplateEditorSavesTheEditedTemplate:
-    def _two_templates(self, tmp_path):
-        path = tmp_path / "templates.json"
-        mgr = TemplateManager(str(path))
-        mgr.set_template("Mine A", "[b]A original[/b] #all_images#")
-        mgr.set_template("Mine B", "[i]B original[/i] #all_images#")
-        return path, mgr
-
-    def test_switch_prompt_saves_the_previous_template(self, tmp_path, monkeypatch):
-        path, mgr = self._two_templates(tmp_path)
-        editor = _make_editor(mgr, "Mine A")
-        monkeypatch.setattr(template_manager.messagebox, "askyesnocancel", lambda *_args: True)
-        monkeypatch.setattr(template_manager.messagebox, "showinfo", lambda *_args: None)
-        editor.txt.content = "[b]A EDITED[/b] #all_images#"
-
-        # CTkComboBox's dropdown and the mouse-wheel handler write the bound
-        # variable before they call the command.
-        editor.fmt.set("Mine B")
-        editor._handle_template_change("Mine B")
-
-        on_disk = _read_json(path)
-        assert on_disk["Mine A"] == "[b]A EDITED[/b] #all_images#"
-        assert on_disk["Mine B"] == "[i]B original[/i] #all_images#"
-        assert editor.current_template_name == "Mine B"
-        assert editor.fmt.get() == "Mine B"
-        assert editor._editor_content() == "[i]B original[/i] #all_images#"
-
-    def test_cancelled_switch_keeps_editing_and_saving_the_same_template(
-        self, tmp_path, monkeypatch
-    ):
-        path, mgr = self._two_templates(tmp_path)
-        editor = _make_editor(mgr, "Mine A")
-        monkeypatch.setattr(template_manager.messagebox, "askyesnocancel", lambda *_args: None)
-        monkeypatch.setattr(template_manager.messagebox, "showinfo", lambda *_args: None)
-        editor.txt.content = "[b]A EDITED[/b] #all_images#"
-
-        editor.fmt.set("Mine B")
-        editor._handle_template_change("Mine B")
-        assert editor.current_template_name == "Mine A"
-        assert editor.fmt.get() == "Mine A"
-        assert _read_json(path)["Mine A"] == "[b]A original[/b] #all_images#"
-
-        editor.fmt.set("Mine B")  # a stale selection must not redirect the save
-        assert editor.save() is True
-
-        on_disk = _read_json(path)
-        assert on_disk["Mine A"] == "[b]A EDITED[/b] #all_images#"
-        assert on_disk["Mine B"] == "[i]B original[/i] #all_images#"
-
-    def test_duplicate_under_a_category_filter_edits_and_saves_the_copy(
-        self, tmp_path, monkeypatch
-    ):
-        path = tmp_path / "templates.json"
-        mgr = TemplateManager(str(path))
-        editor = _make_editor(mgr, "BBCode")
-        infos = []
-        monkeypatch.setattr(template_manager.messagebox, "askyesno", lambda *_args: True)
-        monkeypatch.setattr(
-            template_manager.messagebox,
-            "showinfo",
-            lambda _title, message: infos.append(message),
-        )
-        _FakeInputDialog.answer = "My Post"
-        monkeypatch.setattr(template_manager.ctk, "CTkInputDialog", _FakeInputDialog)
-
-        editor.template_category_var.set("ViperGirls")
-        editor.fmt.set("ViperGirls Gallery Post")
-        editor._handle_template_change("ViperGirls Gallery Post")
-        original = mgr.get_template("ViperGirls Gallery Post")
-        editor.duplicate_current()
-
-        assert editor.current_template_name == "My Post"
-        assert editor.fmt.get() == "My Post"
-        assert "My Post" in editor.cb_fmt.values
-
-        editor.txt.content = "[b]MY EXPERIMENT[/b] #all_images#"
-        assert editor.save() is True
-
-        assert mgr.get_template("ViperGirls Gallery Post") == original
-        assert _read_json(path)["ViperGirls Gallery Post"] == original
-        assert _read_json(path)["My Post"] == "[b]MY EXPERIMENT[/b] #all_images#"
-        assert infos[-1] == "Template 'My Post' updated."
-
-    def test_rename_tells_the_main_window_the_old_and_new_name(self, tmp_path, monkeypatch):
-        _path, mgr = self._two_templates(tmp_path)
-        editor = _make_editor(mgr, "Mine A")
-        reported = []
-        editor.update_callback = lambda name, **kwargs: reported.append((name, kwargs))
-        monkeypatch.setattr(template_manager.messagebox, "showinfo", lambda *_args: None)
-        _FakeInputDialog.answer = "Mine A2"
-        monkeypatch.setattr(template_manager.ctk, "CTkInputDialog", _FakeInputDialog)
-
-        editor.rename_current()
-
-        assert "Mine A2" in mgr.get_all_templates()
-        assert reported == [("Mine A2", {"renamed_from": "Mine A"})]
-
-    def test_loading_a_template_hidden_by_the_search_clears_the_filters(self, tmp_path):
-        mgr = TemplateManager(str(tmp_path / "templates.json"))
-        mgr.set_template("Zebra", "zebra #all_images#")
-        editor = _make_editor(mgr, "BBCode")
-        editor.template_search_var.set("gallery")
-        editor.template_category_var.set("Forum")
-
-        editor._load_template_content("Zebra")
-
-        assert editor.template_category_var.get() == mgr.CATEGORY_ALL
-        assert editor.template_search_var.get() == ""
-        assert "Zebra" in editor.cb_fmt.values
-        assert editor.fmt.get() == "Zebra"
-        assert editor.saved_tmpl_var.get() == "Zebra"
 
 
 class TestUserTextIsNotExpanded:

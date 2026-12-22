@@ -177,7 +177,7 @@ def test_begin_session_supersedes_mid_post_worker_without_zombie(monkeypatch):
 
     started = time.monotonic()
     poster.begin_session([0])
-    assert time.monotonic() - started < 0.3, "begin_session must not block the Tk thread"
+    assert time.monotonic() - started < 0.3, "begin_session must not block the UI thread"
     poster.start_processing(lambda: False, threading.Event())
     poster.queue_post(0, "fresh", "Thread")
 

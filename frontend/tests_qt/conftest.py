@@ -1,18 +1,14 @@
-"""Opt-in real-widget tests, isolated from the main Tk test helpers."""
+"""Run Qt widget tests offscreen unless a desktop backend was requested."""
 
 import os
-from importlib.util import find_spec
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
-if find_spec("PySide6") is None or find_spec("pytestqt") is None:
-    collect_ignore_glob = ["test_*.py"]
-else:
-    os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
-    os.environ.setdefault("PYTEST_QT_API", "pyside6")
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+os.environ.setdefault("PYTEST_QT_API", "pyside6")
 
 
 class Manager:

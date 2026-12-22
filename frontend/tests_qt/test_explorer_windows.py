@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from modules.ui_qt import explorer
-from ui_choice import select_ui
+from launch_args import input_paths
 
 pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="Windows shell APIs")
 
@@ -76,10 +76,10 @@ def test_windows_shortcut_round_trip(private_registry, tmp_path, monkeypatch, fr
     for folder in (r"C:\Photos & scans\été (1)", r"\\server\Photos\--ui tk 日本語"):
         args = windows_argv(command.replace("%1", folder))
         assert args[: len(launcher)] == launcher
-        assert select_ui(args[len(launcher) :]) == ("qt", [folder])
+        assert input_paths(args[len(launcher) :]) == [folder]
     explorer.remove(registry, command)
     assert explorer.installed_command(registry) is None
-    assert select_ui([]) == ("tk", [])
+    assert input_paths([]) == []
 
 
 def test_windows_partial_install_can_be_retried(private_registry, monkeypatch):

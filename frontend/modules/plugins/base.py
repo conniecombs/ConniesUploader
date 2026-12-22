@@ -8,7 +8,6 @@ from typing import TYPE_CHECKING, Dict, Any, Tuple, Optional, List
 from ..upload_results import UploadResult
 
 if TYPE_CHECKING:  # pragma: no cover - imports for type hints only
-    import customtkinter as ctk
     from ..transport import TransportResponse, UploadTransport
     from ..upload_sessions import SessionState
 
@@ -109,7 +108,7 @@ class ImageHostPlugin(abc.ABC):
             "implementation": "python",
         }
 
-    # --- NEW: Schema-Based Settings (Recommended) ---
+    # --- Schema-based settings ---
 
     @property
     def settings_schema(self) -> List[Dict[str, Any]]:
@@ -137,28 +136,11 @@ class ImageHostPlugin(abc.ABC):
                 }
             ]
 
-        Supported field types:
-            - dropdown: Combo box with predefined values
-            - checkbox: Boolean checkbox
-            - number: Number input with min/max validation
-            - text: Text entry field
-            - label: Information label (no config output)
-            - separator: Visual separator line
-            - inline_group: Multiple fields in a row
-
-        Field properties:
-            - type: Widget type (required)
-            - key: Configuration key (required for data fields)
-            - label: Display label
-            - default: Default value
-            - required: Whether field is required
-            - help: Tooltip text (future feature)
-            - values: Available options (for dropdown)
-            - min/max: Range limits (for number)
-            - placeholder: Placeholder text (for text)
-            - validate: Custom validation function
-
-        If this returns an empty list, falls back to legacy render_settings().
+        Use dropdown, checkbox or text fields with a key, label and default.
+        A dropdown supplies values and optional value_labels. A text field
+        can provide a placeholder. Use help for tooltips. An inline_group
+        holds a list of fields, where a label can name the following field.
+        Return an empty list if the host needs no settings.
         """
         return []
 
@@ -180,64 +162,6 @@ class ImageHostPlugin(abc.ABC):
                 return errors
         """
         return []
-
-    # --- LEGACY: Manual UI Methods (Backward Compatible) ---
-
-    def render_settings(self, parent: "ctk.CTkFrame", current_settings: Dict[str, Any]) -> Any:
-        """
-        Draws the settings widgets into 'parent'.
-        Returns a 'ui_handle' (object/dict) containing the Tkinter variables
-        needed to retrieve values later.
-
-        NOTE: This method is LEGACY. New plugins should use settings_schema instead.
-
-        If settings_schema is provided, this method is auto-generated.
-        Only override this if you need custom UI logic that can't be expressed in schema.
-        """
-        # Check if plugin uses new schema-based approach
-        if self.settings_schema:
-            from .schema_renderer import SchemaRenderer
-
-            renderer = SchemaRenderer()
-            return renderer.render(parent, self.settings_schema, current_settings)
-        else:
-            # Legacy plugins must implement this
-            raise NotImplementedError(
-                f"{self.__class__.__name__} must implement either settings_schema or render_settings"
-            )
-
-    def get_configuration(self, ui_handle: Any) -> Dict[str, Any]:
-        """
-        Called when Start Upload is clicked.
-        Extracts values from the 'ui_handle' into a plain dictionary.
-
-        NOTE: This method is LEGACY. New plugins should use settings_schema instead.
-
-        If settings_schema is provided, this method is auto-generated with validation.
-        Only override this if you need custom extraction logic.
-        """
-        # Check if plugin uses new schema-based approach
-        if self.settings_schema:
-            from .schema_renderer import SchemaRenderer, ValidationError
-
-            renderer = SchemaRenderer()
-            config, errors = renderer.extract_config(ui_handle, self.settings_schema)
-
-            # Add custom validation
-            custom_errors = self.validate_configuration(config)
-            if custom_errors:
-                errors.extend(custom_errors)
-
-            # Raise if validation failed
-            if errors:
-                raise ValidationError(errors)
-
-            return config
-        else:
-            # Legacy plugins must implement this
-            raise NotImplementedError(
-                f"{self.__class__.__name__} must implement either settings_schema or get_configuration"
-            )
 
     # --- Worker Methods (Background Thread) ---
 

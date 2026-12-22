@@ -45,7 +45,7 @@ def _name(path):
 
 
 def _modified(task, snapshot):
-    """Stat files off the UI thread. Match Tk's oldest-first and name tie-break."""
+    """Stat files off the UI thread. Sort oldest first, breaking ties by name."""
     orders = {}
     for group, files in snapshot.items():
         times = {}

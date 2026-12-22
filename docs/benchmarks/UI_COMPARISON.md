@@ -1,5 +1,7 @@
 # Queue prototype evaluation
 
+> This is a historical 3.x report. Use the [4.0.0 desktop guide](../guides/DESKTOP.md) for current launch, build and test instructions.
+
 **Historical baseline.** The prototype has since become the starting point
 for the [optional Qt upload window](../guides/QT_PREVIEW.md). The offline demo
 and benchmark now import its queue view. The numbers below describe the

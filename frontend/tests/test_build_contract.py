@@ -5,8 +5,6 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
-WINDOWS_HOOKS_ARG = '--additional-hooks-dir "..\\packaging\\pyinstaller_hooks"'
-POSIX_HOOKS_ARG = '--additional-hooks-dir "../packaging/pyinstaller_hooks"'
 
 
 def _load_root_launcher():
@@ -34,7 +32,8 @@ def test_root_main_py_launches_frontend_entrypoint(monkeypatch):
 
     monkeypatch.setattr(launcher.os, "chdir", fake_chdir)
     monkeypatch.setattr(launcher.runpy, "run_path", fake_run_path)
-    monkeypatch.setattr(launcher.sys, "argv", ["main.py"])
+    monkeypatch.setattr(launcher.sys, "path", sys.path.copy())
+    monkeypatch.setattr(launcher.sys, "argv", ["main.py", "--ui", "qt", "--", "test folder"])
     monkeypatch.setattr(launcher, "_frontend_runtime_problem", lambda: None)
 
     launcher.main()
@@ -42,7 +41,11 @@ def test_root_main_py_launches_frontend_entrypoint(monkeypatch):
     assert calls["cwd"] == ROOT / "frontend"
     assert calls["path"] == ROOT / "frontend" / "main.py"
     assert calls["run_name"] == "__main__"
-    assert launcher.sys.argv[0] == str(ROOT / "frontend" / "main.py")
+    assert launcher.sys.argv == [
+        str(ROOT / "frontend" / "main.py"),
+        "--",
+        str(Path.cwd() / "test folder"),
+    ]
 
 
 def test_root_main_py_relaunches_repo_venv_when_frontend_dependency_is_missing(
@@ -50,7 +53,8 @@ def test_root_main_py_relaunches_repo_venv_when_frontend_dependency_is_missing(
     monkeypatch,
 ):
     launcher = _load_root_launcher()
-    repo_root = tmp_path
+    repo_root = tmp_path / "source directory"
+    repo_root.mkdir()
     launcher_path = repo_root / "main.py"
     launcher_path.write_text("# launcher", encoding="utf-8")
     venv_python = launcher._repo_venv_python(repo_root)
@@ -66,61 +70,39 @@ def test_root_main_py_relaunches_repo_venv_when_frontend_dependency_is_missing(
     monkeypatch.setattr(
         launcher,
         "_frontend_runtime_problem",
-        lambda: "tkinter uses Tcl/Tk 9.0",
+        lambda: "PySide6 is missing",
     )
     monkeypatch.setattr(launcher.os, "execv", fake_execv)
-    monkeypatch.setattr(launcher.sys, "argv", ["main.py", "--smoke"])
+    monkeypatch.setattr(launcher.sys, "argv", ["main.py", "--", "first album"])
     monkeypatch.setattr(launcher.sys, "executable", str(repo_root / "python.exe"))
 
     with pytest.raises(RuntimeError, match="execv called"):
         launcher._relaunch_with_repo_venv_if_needed(repo_root, launcher_path)
 
     assert calls["path"] == str(venv_python)
-    assert calls["argv"] == [str(venv_python), str(launcher_path), "--smoke"]
+    paths = [str(venv_python), str(launcher_path)]
+    if sys.platform == "win32":
+        assert calls["argv"] == [*(f'"{p}"' for p in paths), "--", '"first album"']
+    else:
+        assert calls["argv"] == [*paths, "--", "first album"]
 
 
-def test_system_tray_is_optional_when_pystray_is_missing(monkeypatch):
-    import builtins
-
-    original_import = builtins.__import__
-
-    def fake_import(name, *args, **kwargs):
-        if name == "pystray":
-            raise ModuleNotFoundError("No module named 'pystray'")
-        return original_import(name, *args, **kwargs)
-
-    module_name = "system_tray_without_pystray"
-    module_path = ROOT / "frontend" / "modules" / "ui" / "system_tray.py"
-    spec = importlib.util.spec_from_file_location(module_name, module_path)
-    module = importlib.util.module_from_spec(spec)
-    monkeypatch.setattr(builtins, "__import__", fake_import)
-    sys.modules.pop(module_name, None)
-    spec.loader.exec_module(module)
-
-    manager = module.SystemTrayManager(main_window=object())
-
-    assert module.pystray is None
-    assert manager.icon is None
+def test_root_launcher_reports_missing_pyside(monkeypatch, tmp_path):
+    launcher = _load_root_launcher()
+    monkeypatch.setattr(launcher, "find_spec", lambda _: None)
+    with pytest.raises(RuntimeError, match=r"PySide6.*requirements\.txt"):
+        launcher._relaunch_with_repo_venv_if_needed(tmp_path, tmp_path / "main.py")
 
 
-def test_windows_build_uses_local_pyinstaller_hooks_and_verifies_tkinter():
-    script = (ROOT / "build_uploader.bat").read_text(encoding="utf-8")
-
-    assert WINDOWS_HOOKS_ARG in script
-    assert '/C:"_tkinter.pyd"' in script
-    assert '/C:"_tcl_data"' in script
-    assert '/C:"_tk_data"' in script
-    assert '/C:"tcl86t.dll"' in script
-    assert '/C:"tk86t.dll"' in script
-    assert "Tkinter runtime bundled" in script
-    assert "taskkill /F /IM" in script
-    assert "Closing running %APP_NAME%.exe before rebuild" in script
-
-
-def test_other_build_entrypoints_use_local_pyinstaller_hooks():
-    build_script = (ROOT / "build.sh").read_text(encoding="utf-8")
-
-    assert POSIX_HOOKS_ARG in build_script
+def test_platform_scripts_delegate_to_shared_packaging():
+    for name in ("build_uploader.bat", "build.sh"):
+        script = (ROOT / name).read_text(encoding="utf-8").replace("\\", "/")
+        assert "scripts/maintenance/package_app.py" in script
+        assert "-m PyInstaller" not in script
+        assert "tkinter" not in script.lower()
+    windows = (ROOT / "build_uploader.bat").read_text(encoding="utf-8")
+    assert "taskkill /F /IM" in windows
+    assert "Closing running %APP_NAME%.exe before rebuild" in windows
 
 
 def test_ci_code_quality_runs_black_and_pins_tools():
@@ -150,28 +132,26 @@ def test_build_entrypoints_use_short_app_name_in_titles():
         assert "Connie's Uploader Ultimate" not in source
 
 
-def test_release_workflow_uses_local_pyinstaller_hooks():
+def test_release_workflow_uses_shared_package_verification():
     workflow_path = ROOT / ".github" / "workflows" / "release.yml"
     workflow = workflow_path.read_text(encoding="utf-8")
 
     assert workflow.count("python scripts/maintenance/package_app.py") == 3
     package_script = (ROOT / "scripts/maintenance/package_app.py").read_text(encoding="utf-8")
-    assert '"--specpath"' in package_script
-    assert '"--additional-hooks-dir"' in package_script
-    assert "packaging/pyinstaller_hooks" in package_script
-    assert "CArchiveReader" in package_script
+    assert "packaging/desktop.spec" in package_script
+    assert (ROOT / "packaging/desktop.spec").is_file()
+    assert "verify_package(CArchiveReader" in package_script
     assert workflow.count("cache-dependency-path: backend/go.sum") >= 3
     assert workflow.count("cache-dependency-path: frontend/requirements.txt") >= 3
 
 
-def test_customtkinter_hook_preserves_assets_and_adds_tcl_tk_binaries():
-    hook_path = ROOT / "packaging" / "pyinstaller_hooks" / "hook-customtkinter.py"
-    hook = hook_path.read_text(encoding="utf-8")
-
-    assert 'collect_data_files("customtkinter")' in hook
-    assert "tcltk_info.tcl_shared_library" in hook
-    assert "tcltk_info.tk_shared_library" in hook
-    assert 'binaries.append((library, "."))' in hook
+def test_installed_ui_is_qt_only():
+    requirements = (ROOT / "frontend/requirements.txt").read_text(encoding="utf-8").lower()
+    assert "pyside6-essentials==" in requirements
+    assert "pytest-qt==" in requirements
+    for obsolete in ("customtkinter", "tkinterdnd2", "pyperclip", "pystray"):
+        assert obsolete not in requirements
+    assert not (ROOT / "packaging/pyinstaller_hooks/hook-customtkinter.py").exists()
 
 
 def test_cleanup_helper_covers_generated_artifacts_and_user_data():
@@ -196,50 +176,6 @@ def test_cleanup_helper_covers_generated_artifacts_and_user_data():
     assert "Output/" in gitignore
     assert "user_settings.json" in gitignore
     assert "user_templates.json" in gitignore
-
-
-def test_system_tray_is_available_only_after_start(monkeypatch):
-    import threading
-    import types
-
-    started = threading.Event()
-    stop = threading.Event()
-
-    class FakeIcon:
-        def __init__(self, *args, **kwargs):
-            pass
-
-        def run(self):
-            started.set()
-            stop.wait(5)
-
-        def stop(self):
-            stop.set()
-
-    fake_pystray = types.SimpleNamespace(
-        Icon=FakeIcon,
-        Menu=lambda *items: items,
-        MenuItem=lambda *args, **kwargs: (args, kwargs),
-    )
-    module_name = "system_tray_with_fake_pystray"
-    module_path = ROOT / "frontend" / "modules" / "ui" / "system_tray.py"
-    spec = importlib.util.spec_from_file_location(module_name, module_path)
-    module = importlib.util.module_from_spec(spec)
-    monkeypatch.setitem(sys.modules, "pystray", fake_pystray)
-    sys.modules.pop(module_name, None)
-    spec.loader.exec_module(module)
-
-    manager = module.SystemTrayManager(main_window=object())
-    assert manager.icon is not None
-    assert manager.is_available() is False
-
-    manager.start()
-    assert started.wait(2)
-    assert manager.is_available() is True
-
-    manager.stop()
-    manager._thread.join(2)
-    assert manager.is_available() is False
 
 
 def test_dead_modules_are_gone():
@@ -270,7 +206,7 @@ def test_version_strings_agree():
     from modules import config
     from modules.plugin_manager import PluginManager
 
-    expected = "3.2.0"
+    expected = "4.0.0"
     assert config.APP_VERSION == expected
     assert f"VERSION := {expected}" in (ROOT / "Makefile").read_text(encoding="utf-8")
     assert f'VERSION="{expected}"' in (ROOT / "build.sh").read_text(encoding="utf-8")
@@ -279,9 +215,11 @@ def test_version_strings_agree():
     assert f"badge/app-v{expected}-" in readme
     assert f"### v{expected}" in readme
     changelog = (ROOT / "docs" / "CHANGELOG.md").read_text(encoding="utf-8")
-    assert re.search(rf"^## \[{re.escape(expected)}\] - 2026-11-20$", changelog, re.MULTILINE)
+    assert re.search(rf"^## \[{re.escape(expected)}\] - 2026-12-21$", changelog, re.MULTILINE)
     assert (ROOT / "docs" / "releases" / f"RELEASE_NOTES_v{expected}.md").is_file()
-    for plugin in PluginManager().get_all_plugins():
+    plugins = PluginManager().get_all_plugins()
+    assert len(plugins) == 6
+    for plugin in plugins:
         assert plugin.metadata.get("version") == expected, plugin.id
 
 

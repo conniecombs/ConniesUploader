@@ -13,6 +13,7 @@ also manages UI, configuration validation, and API key handling.
 from typing import Dict, Any, List
 from .base import ImageHostPlugin
 from . import helpers
+from .. import config as app_config
 from ..upload_results import UploadResult, json_parser_options, parse_json_upload
 
 
@@ -41,7 +42,7 @@ class ImgurPlugin(ImageHostPlugin):
     def metadata(self) -> Dict[str, Any]:
         """Plugin metadata for Imgur"""
         return {
-            "version": "3.2.0",
+            "version": app_config.APP_VERSION,
             "author": "Connie's Uploader Team",
             "description": "Upload images to Imgur with anonymous or authenticated uploads, album support, and automatic thumbnail generation",
             "website": "https://imgur.com",

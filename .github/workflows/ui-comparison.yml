@@ -1,6 +1,6 @@
-name: Optional queue comparison
+name: Qt queue and packaged uploads
 
-# Isolate optional Qt dependencies from the default Tk build. Local fake hosts only.
+# Manual offline performance and frozen upload checks.
 on: workflow_dispatch
 
 permissions:
@@ -32,17 +32,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y xvfb xauth libegl1 libxkbcommon-x11-0 libxcb-cursor0
       - run: python -m pip install -r benchmarks/ui_compare/requirements.txt
-      - name: Test the opt-in Qt frontend against six local image hosts
-        working-directory: frontend
-        env:
-          QT_QPA_PLATFORM: offscreen
-          PYTHON_KEYRING_BACKEND: keyring.backends.null.Keyring
-        run: python -m pytest -q -W error --no-cov -o addopts="" tests_qt
       - name: Test real Qt widgets offscreen
         env:
           QT_QPA_PLATFORM: offscreen
         run: python -m pytest -q -W error benchmarks/ui_compare/tests
-      - name: Exercise both queues and frozen loopback uploads
+      - name: Measure the Qt queue and verify frozen loopback uploads
         shell: bash
         run: |
           display=()

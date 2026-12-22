@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 conniecombs
 
-"""Plain upload inputs and per-group gallery settings, independent of Tk and the sidecar."""
+"""Plain upload inputs and per-group gallery settings independent of the UI and sidecar."""
 
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ from typing import Any
 from . import config
 
 # These fields form the mutable part of the prepare_group plugin contract.
-# Widget state such as labels, row controls and posting targets stays in Tk.
+# Widget state and posting targets stay in the UI.
 _GALLERY_FIELDS = (
     "gallery_id",
     "gallery_service",

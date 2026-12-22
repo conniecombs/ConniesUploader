@@ -148,7 +148,7 @@ def test_import_reports_duplicates(window, tmp_path, qtbot):
     assert "Duplicates skipped: 1" in window.feedback.imports.toPlainText()
 
 
-def test_explorer_shortcut_is_user_scoped_and_explicitly_selects_qt(monkeypatch):
+def test_explorer_shortcut_is_user_scoped_and_delimits_folder(monkeypatch):
     registry = MagicMock()
     registry.OpenKey.side_effect = FileNotFoundError
     monkeypatch.setattr(explorer.sys, "frozen", True, raising=False)
@@ -156,5 +156,5 @@ def test_explorer_shortcut_is_user_scoped_and_explicitly_selects_qt(monkeypatch)
     assert registry.CreateKey.call_args_list[0].args[0] is registry.HKEY_CURRENT_USER
     assert (
         registry.SetValueEx.call_args.args[-1]
-        == f'"{Path(explorer.sys.executable).absolute()}" --ui qt -- "%1"'
+        == f'"{Path(explorer.sys.executable).absolute()}" -- "%1"'
     )

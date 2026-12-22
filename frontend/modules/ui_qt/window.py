@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (c) 2026 conniecombs
 
-"""Opt-in desktop upload window, queue and publishing tools."""
+"""Desktop upload window, queue and publishing tools."""
 
 import sys
 from pathlib import Path
@@ -58,7 +58,7 @@ class MainWindow(QMainWindow):
         history_dir=None,
     ):
         super().__init__()
-        self.setWindowTitle(f"Connie’s Uploader {config.APP_VERSION} · Qt preview")
+        self.setWindowTitle(f"Connie’s Uploader {config.APP_VERSION}")
         self.resize(*DEFAULT_SIZE)
         self.setMinimumSize(560, 460)
         self.store = settings_manager or SettingsManager()
@@ -303,7 +303,9 @@ class MainWindow(QMainWindow):
 
     def _setup_tray(self):
         self._quitting = False
-        icon = self.style().standardIcon(QStyle.SP_FileDialogListView)
+        icon = self.windowIcon()
+        if icon.isNull():
+            icon = self.style().standardIcon(QStyle.SP_FileDialogListView)
         self.tray = QSystemTrayIcon(icon, self)
         self.tray.setToolTip(self.windowTitle())
         menu = QMenu(self)

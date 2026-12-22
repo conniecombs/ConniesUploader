@@ -576,9 +576,8 @@ class SidecarBridge:
                 return generation
             except (BrokenPipeError, OSError, ValueError) as exc:
                 logger.error(f"Send error: {exc}")
-        # Restart off this thread and without cmd_lock: the restart backs off
-        # for seconds, and other senders (Stop's cancel on the Tk thread
-        # among them) must fail fast meanwhile, not wait for it.
+        # Restart in the background without holding cmd_lock. The restart
+        # backs off for seconds and must leave the UI free to cancel.
         threading.Thread(target=self._handle_crash, name="SidecarRestart", daemon=True).start()
         return None
 

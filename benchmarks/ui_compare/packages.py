@@ -15,11 +15,13 @@ from statistics import median
 
 from PIL import Image
 
+from scripts.maintenance.package_app import EXCLUDED
+
 ROOT = Path(__file__).resolve().parents[2]
 SUFFIX = ".exe" if os.name == "nt" else ""
 
 
-def build(out, name, ui, layout, sidecar):
+def build(out, name, layout, sidecar):
     """Use the shipping app's data, plugin discovery and binary layout in both builds."""
     args = [
         sys.executable,
@@ -43,24 +45,17 @@ def build(out, name, ui, layout, sidecar):
         ROOT,
         "--paths",
         ROOT / "frontend",
-        "--additional-hooks-dir",
-        ROOT / "packaging/pyinstaller_hooks",
         "--add-binary",
         f"{sidecar}{os.pathsep}.",
         "--add-data",
-        f"{ROOT / 'packaging/logo.ico'}{os.pathsep}.",
-        "--collect-all",
-        "tkinterdnd2",
-        "--collect-all",
-        "customtkinter",
+        f"{ROOT / 'packaging/logo.png'}{os.pathsep}.",
         "--collect-submodules",
         "modules.plugins",
     ]
     if os.name == "nt":
         args.extend(["--icon", ROOT / "packaging/logo.ico"])
-    if ui == "tk":
-        for module in ("modules.ui_qt", "PySide6", "shiboken6"):
-            args.extend(["--exclude-module", module])
+    for module in EXCLUDED:
+        args.extend(["--exclude-module", module])
     # Like the release script, run in frontend so collect_submodules can see
     # modules.plugins before PyInstaller applies the analysis search paths.
     subprocess.run(
@@ -68,7 +63,7 @@ def build(out, name, ui, layout, sidecar):
     )
 
 
-def launch(binary, ui, out):
+def launch(binary, out):
     # Use the same local Pixhost endpoint fixture as the source integration suite.
     from tests.test_python_upload_path_e2e import FakePixhost
 
@@ -85,7 +80,6 @@ def launch(binary, ui, out):
                 env[key] = directory
             env.update(
                 PROBE_PORT=str(host.server.server_port),
-                PROBE_UI=ui,
                 CONNIESUPLOADER_CRASH_LOG_FILE=str(profile / "crash.log"),
                 PYTHON_KEYRING_BACKEND="keyring.backends.null.Keyring",
             )
@@ -111,7 +105,6 @@ def main():
     parser.add_argument("--out", type=Path, required=True, help="Dedicated build directory")
     parser.add_argument("--repeat", type=int, default=3)
     parser.add_argument("--layout", choices=("onefile", "onedir"))
-    parser.add_argument("--ui", choices=("tk", "qt"))
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--build-only", action="store_true")
     modes.add_argument("--run-only", action="store_true")
@@ -129,22 +122,21 @@ def main():
             check=True,
         )
     for layout in [args.layout] if args.layout else ("onefile", "onedir"):
-        for ui in [args.ui] if args.ui else ("tk", "qt"):
-            name = f"Probe-{ui}-{layout}"
-            if not args.run_only:
-                build(out, name, ui, layout, sidecar)
-            if args.build_only:
-                continue
-            root = out / "dist"
-            if layout == "onedir":
-                root /= name
-            binary = root / (name + SUFFIX)
-            paths = root.rglob("*") if layout == "onedir" else [binary]
-            size = sum(p.stat().st_size for p in paths if p.is_file() and not p.is_symlink())
-            runs = [launch(binary, ui, out) for _ in range(args.repeat)]
-            data = {"name": name, "bytes": size, "ready_ms": runs, "median_ms": median(runs)}
-            (out / f"{name}.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
-            print(json.dumps(data), flush=True)
+        name = f"Probe-qt-{layout}"
+        if not args.run_only:
+            build(out, name, layout, sidecar)
+        if args.build_only:
+            continue
+        root = out / "dist"
+        if layout == "onedir":
+            root /= name
+        binary = root / (name + SUFFIX)
+        paths = root.rglob("*") if layout == "onedir" else [binary]
+        size = sum(p.stat().st_size for p in paths if p.is_file() and not p.is_symlink())
+        runs = [launch(binary, out) for _ in range(args.repeat)]
+        data = {"name": name, "bytes": size, "ready_ms": runs, "median_ms": median(runs)}
+        (out / f"{name}.json").write_text(json.dumps(data, indent=2), encoding="utf-8")
+        print(json.dumps(data), flush=True)
 
 
 if __name__ == "__main__":

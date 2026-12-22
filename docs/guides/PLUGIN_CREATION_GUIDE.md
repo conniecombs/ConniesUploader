@@ -1,34 +1,26 @@
 # Plugin Creation Guide
 
-This guide explains how to add or maintain image-host plugins in Connie's Uploader.
+In Connie's Uploader 4.0.0, a Python plugin supplies metadata, settings,
+request data and response parsing. PySide6 builds the settings panel. The
+bundled Go sidecar handles concurrent HTTP transport.
 
-The current plugin model is Python-first. A plugin describes service settings and upload HTTP requests, then the bundled Go sidecar executes those requests concurrently. Most new services should not require Go changes.
-
-## When To Use This Guide
-
-Use this guide when you want to:
-
-- Add a new image-host service.
-- Update an existing service plugin.
-- Add service-specific settings.
-- Add gallery creation/finalization support.
-- Debug generic HTTP runner request specs.
-
-For the declarative UI field format only, see [Schema Plugin Guide](SCHEMA_PLUGIN_GUIDE.md).
+Use this guide to add a host, maintain upload behavior or debug a request.
+See the [Schema Plugin Guide](SCHEMA_PLUGIN_GUIDE.md) for the supported
+controls, persistence and validation rules.
 
 ## Current Architecture
 
 ```text
 frontend/modules/plugins/<service>.py
   -> ImageHostPlugin metadata/settings_schema/validation
-  -> build_http_request() for uploads or Python transport helpers for non-upload workflows
-  -> UploadManager sends http_spec or resolved transport specs to Go sidecar
+  -> open_upload_session() and build_raw_upload_request() for each job
+  -> UploadManager sends resolved requests to the Go sidecar
   -> Go sidecar executes transport and emits correlated events
-  -> Python parses host-specific responses, galleries, forum pages, and output
+  -> parse_upload_response() returns an UploadResult for each file
   -> Python generates output templates and optional ViperGirls posts
 ```
 
-The Go sidecar supports:
+The sidecar supports the following transport and compatibility features.
 
 - Multipart uploads.
 - Legacy upload pre-request and follow-up request chains.
@@ -46,7 +38,7 @@ Python should own new website-specific parsing and success/failure decisions. Us
 
 ## Active Plugin Examples
 
-Current active plugins:
+All six shipped plugins parse upload responses in Python.
 
 - `frontend/modules/plugins/imagebam.py`
 - `frontend/modules/plugins/imgur.py`
@@ -55,28 +47,29 @@ Current active plugins:
 - `frontend/modules/plugins/turbo.py`
 - `frontend/modules/plugins/vipr.py`
 
-There is also a legacy Pixhost file ending in `_legacy`; the plugin manager intentionally skips `_legacy` modules.
-
 ## Plugin Discovery
 
-Plugins are discovered automatically by `frontend/modules/plugin_manager.py` using `pkgutil.iter_modules(modules.plugins.__path__)`.
+[`PluginManager`](../../frontend/modules/plugin_manager.py) scans
+`modules.plugins` and instantiates concrete `ImageHostPlugin` subclasses
+defined in each module. It skips `__init__`, `base`, `helpers` and modules
+ending in `_legacy`. Give the class a unique, stable ID and a constructor that
+can be called without arguments. Restart the app or call `reload_plugins()`
+in tests.
 
-You do not need to edit `frontend/modules/plugins/__init__.py`; that file is not required for registering plugins.
-
-The plugin manager skips:
-
-- `base`
-- `helpers`
-- `schema_renderer`
-- modules ending in `_legacy`
-
-After adding a plugin file, restart the app or reload plugins in tests.
+Discovery registers the class. To integrate a service into the desktop app,
+register its settings aliases and any keyring fields as described below.
 
 ## Minimal Plugin
+
+This fictional service accepts a file and a thumbnail size and returns JSON.
+The example uses the same resolved request for both parsing paths.
 
 ```python
 from typing import Any, Dict, List
 
+from ..config import APP_VERSION
+from ..upload_results import json_parser_options, parse_json_upload
+from . import helpers
 from .base import ImageHostPlugin
 
 
@@ -92,11 +85,11 @@ class ExamplePlugin(ImageHostPlugin):
     @property
     def metadata(self) -> Dict[str, Any]:
         return {
-            "version": "1.0.0",
+            "version": APP_VERSION,
             "author": "Your Name",
             "description": "Upload images to Example",
             "website": "https://example.com",
-            "implementation": "go",
+            "implementation": "python",
             "features": {
                 "galleries": False,
                 "covers": False,
@@ -129,9 +122,14 @@ class ExamplePlugin(ImageHostPlugin):
                 "label": "Thumbnail Size",
                 "values": ["150", "250", "500"],
                 "default": "250",
-                "required": True,
                 "help": "Host thumbnail size in pixels.",
-            }
+            },
+            {
+                "type": "checkbox",
+                "key": "save_links",
+                "label": "Save Links.txt",
+                "default": False,
+            },
         ]
 
     def validate_configuration(self, config: Dict[str, Any]) -> List[str]:
@@ -163,14 +161,32 @@ class ExamplePlugin(ImageHostPlugin):
                     "value": str(config.get("thumbnail_size", "250")),
                 },
             },
-            "response_parser": {
-                "type": "json",
-                "url_path": "data.viewer_url",
-                "thumb_path": "data.thumb_url",
-                "status_path": "status",
-                "success_value": "success",
-            },
+            "response_parser": self._parser(),
         }
+
+    @staticmethod
+    def _parser():
+        return {
+            "type": "json",
+            "url_path": "data.viewer_url",
+            "thumb_path": "data.thumb_url",
+            "status_path": "status",
+            "success_value": "success",
+        }
+
+    def build_raw_upload_request(self, file_path, config, session_values, creds):
+        spec = self.build_http_request(file_path, config, creds)
+        return helpers.raw_request_from_spec(spec)
+
+    def parse_upload_response(
+        self, file_path, response, transport, session_values, session_state
+    ):
+        return parse_json_upload(
+            response,
+            file_path=file_path,
+            secrets=session_state.secrets,
+            **json_parser_options(self._parser()),
+        )
 
     def initialize_session(self, config: Dict[str, Any], creds: Dict[str, Any]) -> Dict[str, Any]:
         return {}
@@ -179,21 +195,39 @@ class ExamplePlugin(ImageHostPlugin):
         raise NotImplementedError("This plugin uses build_http_request().")
 ```
 
-`initialize_session()` and `upload_file()` are still abstract base-class methods. For generic-runner plugins, keep them as stubs because the upload path is `build_http_request()`.
+`initialize_session()` and `upload_file()` are abstract methods. The example
+implements them to satisfy the base class. UploadManager selects the Python
+path when the plugin overrides `parse_upload_response()`.
+
+1. Override `open_upload_session(transport, config, creds)` if the service
+   needs login, tokens or other values shared by a job. The default returns
+   an empty dictionary.
+2. Return a fully resolved request from `build_raw_upload_request()`. Include
+   exactly one multipart file field and use literal text for other fields.
+   Only reuse `helpers.raw_request_from_spec()` if there are no placeholders,
+   dynamic fields or pre-requests to resolve.
+3. Return an `UploadResult` from `parse_upload_response()`. Success requires
+   a nonempty viewer URL and no error. Use the supplied transport for
+   follow-up requests on the same session. Keep secrets out of errors.
+
+The hidden `legacy_upload_parsing` setting forces the Go compatibility path
+for all services. Retain `build_http_request()` and test its parser spec
+alongside the Python path. The [transport contract](../TRANSPORT_CONTRACT.md)
+describes the sidecar protocol.
 
 ## Metadata
 
 Metadata is used for user guidance, validation, feature detection, and diagnostics.
 
-Recommended fields:
+Bundled plugins import `APP_VERSION` from `modules.config` to report the application version. The following example describes a service that requires a username and password.
 
 ```python
 {
-    "version": "1.0.0",
+    "version": APP_VERSION,
     "author": "Maintainer",
     "description": "Upload images to Service",
     "website": "https://service.example",
-    "implementation": "go",
+    "implementation": "python",
     "priority": 50,
     "features": {
         "galleries": True,
@@ -224,57 +258,29 @@ Recommended fields:
 }
 ```
 
-Credential keys should be stable because they map to system keyring entries.
+Keep credential keys stable. The upload manager filters credentials using
+the plugin's metadata. Register matching fields and keyring identifiers in
+`CredentialsManager.SERVICE_CONFIGS` for the desktop credential editor.
+Use `"show": "*"` in the credential field to mask a secret. Never save real
+credentials in plugin preferences.
 
 ## Settings Schema
 
-Use `settings_schema` for service settings instead of manually drawing widgets.
+Declare settings using `dropdown`, `checkbox` and `text` controls. Qt reads
+the active host's fields and calls `validate_configuration()` for service
+rules. Add a per-host mapping for every field to `SERVICE_ALIASES` in
+[`host_settings.py`](../../frontend/modules/host_settings.py). For the example
+above, map `thumbnail_size` to `example_thumb` and `save_links` to
+`example_links` under `example.com`. Update `SettingsManager` defaults and
+schema to match. See the [Schema Plugin Guide](SCHEMA_PLUGIN_GUIDE.md) for
+cover counts, gallery IDs and how to preserve older profiles.
 
-Common fields:
+## Upload compatibility
 
-```python
-[
-    {
-        "type": "dropdown",
-        "key": "content_type",
-        "label": "Content Type",
-        "values": ["Safe", "Adult"],
-        "default": "Safe",
-        "required": True,
-        "help": "Host-side content category.",
-    },
-    {
-        "type": "dropdown",
-        "key": "thumbnail_size",
-        "label": "Thumbnail Size",
-        "values": ["150", "250", "500"],
-        "default": "250",
-    },
-    {
-        "type": "number",
-        "key": "cover_count",
-        "label": "Auto Covers",
-        "min": 0,
-        "max": 10,
-        "default": 0,
-    },
-    {
-        "type": "checkbox",
-        "key": "save_links",
-        "label": "Save Links.txt",
-        "default": False,
-    },
-    {
-        "type": "text",
-        "key": "gallery_id",
-        "label": "Gallery ID",
-        "default": "",
-        "placeholder": "Optional",
-    },
-]
-```
-
-The schema renderer handles layout, defaults, extraction, validation, and tooltips from `help` text.
+The sections below describe the Go parser spec used by
+`build_http_request()`. Pre-requests, dynamic substitutions and parser
+directives apply to that compatibility path. On the Python path, resolve
+tokens in the session and parse the server response in Python.
 
 ## HTTP Request Spec
 
@@ -297,12 +303,12 @@ The schema renderer handles layout, defaults, extraction, validation, and toolti
 }
 ```
 
-Supported top-level fields:
+The spec accepts the following top-level fields.
 
 | Field | Purpose |
 | --- | --- |
 | `url` | Upload endpoint. Supports `{placeholder}` substitution. |
-| `method` | Usually `POST`; defaults are handled by the sidecar when omitted. |
+| `method` | Usually `POST`. The sidecar supplies defaults for omitted values. |
 | `headers` | Request headers. Values support `{placeholder}` substitution. |
 | `pre_request` | Optional login/session/token setup. |
 | `multipart_fields` | File/text/dynamic fields for the multipart upload. |
@@ -351,7 +357,7 @@ For new non-upload workflows such as gallery listing, gallery creation, ViperGir
 
 ## Multipart Fields
 
-Supported field types:
+The compatibility spec supports three field types.
 
 | Type | Meaning |
 | --- | --- |
@@ -359,7 +365,7 @@ Supported field types:
 | `text` | Sends literal text after placeholder substitution. |
 | `dynamic` | Sends an extracted value by key, falling back to placeholder substitution. |
 
-Example:
+The following request includes both text and a dynamic field.
 
 ```python
 "multipart_fields": {
@@ -371,7 +377,7 @@ Example:
 
 ## Response Parsing
 
-JSON response:
+### JSON responses
 
 ```python
 "response_parser": {
@@ -383,7 +389,7 @@ JSON response:
 }
 ```
 
-HTML response:
+### HTML responses
 
 ```python
 "response_parser": {
@@ -393,7 +399,7 @@ HTML response:
 }
 ```
 
-Regex extraction:
+### Regex extraction
 
 ```python
 "extract_fields": {
@@ -401,9 +407,9 @@ Regex extraction:
 }
 ```
 
-Malformed regex patterns return an error from the sidecar instead of panicking.
+The sidecar reports an error for malformed regular expressions.
 
-URL templates:
+### URL templates
 
 ```python
 "response_parser": {
@@ -413,7 +419,7 @@ URL templates:
 }
 ```
 
-Template tokens can come from JSON data or file information:
+Template tokens can come from JSON data or file information.
 
 - `{filename}`
 - `{basename}`
@@ -441,7 +447,7 @@ If a pre-request extracts a value named `endpoint`, the sidecar can resolve it a
 
 If `endpoint` is relative, Go resolves it against the configured upload URL and preserves the upload query string when appropriate.
 
-You can also reference a dynamic value directly in the upload URL:
+You can also reference a dynamic value directly in the upload URL.
 
 ```python
 "url": "{upload_url}",
@@ -451,24 +457,27 @@ You can also reference a dynamic value directly in the upload URL:
 
 Use `prepare_group()` when a plugin needs per-batch gallery setup before files upload.
 
-Typical examples:
+Common tasks include the following.
 
 - Create one gallery per folder.
 - Resolve a configured gallery name into an upload hash.
 - Store gallery context for all files in the batch.
 
-Use `finalize_batch()` when a service needs post-upload work. Pixhost gallery finalization is the main current example.
+If a service needs post-upload work, wire it into upload completion and
+cancellation. For example, [Qt uploads](../../frontend/modules/ui_qt/uploads.py)
+calls `finalize_pixhost_galleries()` before posting. The base class
+`finalize_batch()` hook is not called automatically.
 
-Gallery list/create UI should return normalized records through the gallery service layer rather than making the Gallery Manager parse host HTML directly.
+Parse gallery responses in the gallery service and return normalized records to Gallery Manager.
 
 ## Covers
 
-Cover behavior has two layers:
+There are two ways to select covers.
 
 - Service settings can auto-select the first N files as covers.
 - Users can manually mark one or more files as covers in the queue.
 
-Template output can use:
+Templates support the following cover tokens.
 
 - `#cover_image#` for the next selected cover each time it appears.
 - `#cover_images#` for all selected covers.
@@ -479,54 +488,38 @@ Upload code applies host-specific maximum thumbnail settings for selected covers
 
 ## Error Handling
 
-Do:
-
-```python
-api_key = creds.get("example_api_key", "")
-if not api_key:
-    raise ValueError("Example API Key is required.")
-```
-
-Do:
-
-```python
-thumb_size = str(config.get("thumbnail_size", "250"))
-```
-
-Avoid:
-
-```python
-thumb_size = config["thumbnail_size"]
-```
-
-User-facing errors should explain the action the user can take: set credentials, choose a gallery, reduce file size, retry later, or check the host response.
+Validate credentials before sending requests. Report actionable failures in
+plain language, such as “Enter the API key in Credentials.” Use safe defaults
+like `str(config.get("thumbnail_size", "250"))` for optional settings.
+Test missing credentials, invalid gallery IDs, oversized files and rejected
+requests. Keep sensitive headers and response data out of user-facing errors.
 
 ## Tests
 
-Add focused tests instead of relying only on live uploads.
-
-Useful test targets:
+Include these checks in the plugin tests.
 
 - Plugin discovery loads the new plugin.
 - Metadata includes expected features and credentials.
 - Schema renders/extracts expected keys.
 - Validation reports missing credentials/config.
-- `build_http_request()` returns the right URL, headers, multipart fields, pre-request chain, and response parser.
+- Raw upload requests contain the resolved URL, headers and multipart values.
+- The Python parser accepts valid fixtures and rejects failed responses and missing links.
+- `build_http_request()` preserves the compatibility spec for the same upload.
 - Gallery create/list behavior normalizes records and distinguishes empty, missing credentials, login failure, parse failure, and unsupported service states.
 - Cover settings and thumbnail overrides behave correctly.
 
-Run:
+Run these commands from the repository root.
 
 ```bash
-(cd frontend && pytest tests/ -v)
+(cd frontend && python -m pytest tests tests_qt -v)
 (cd backend && go test ./...)
 (cd backend && go vet ./...)
 ```
 
-For packaging-sensitive plugin changes, also verify the build contract:
+For packaging changes, verify the build contract as well.
 
 ```bash
-(cd frontend && pytest tests/test_build_contract.py -v)
+(cd frontend && python -m pytest tests/test_build_contract.py -v)
 ```
 
 ## Manual Debugging
@@ -541,7 +534,7 @@ cd frontend
 python main.py
 ```
 
-On Windows:
+On Windows, use the executable suffix.
 
 ```powershell
 cd backend
@@ -558,24 +551,11 @@ python main.py
 
 ## Packaging Notes
 
-The build scripts collect plugins with:
-
-```text
---collect-submodules modules.plugins
-```
-
-and keep explicit hidden imports for the active plugin modules:
-
-```text
-modules.plugins.imx
-modules.plugins.pixhost
-modules.plugins.vipr
-modules.plugins.turbo
-modules.plugins.imagebam
-modules.plugins.imgur
-```
-
-If you add a new active plugin, update the build scripts, release workflow, and build-contract tests so packaged releases include it.
+[`package_app.py`](../../scripts/maintenance/package_app.py) collects
+`modules.plugins` with PyInstaller's `--collect-submodules` option. When
+adding a bundled service, extend the plugin list in `verify_package()` and
+the corresponding build-contract tests. Check that the packaged app
+discovers the same services as a source run.
 
 ## Checklist
 
@@ -583,14 +563,14 @@ If you add a new active plugin, update the build scripts, release workflow, and 
 - [ ] Class inherits from `ImageHostPlugin`.
 - [ ] `id` is unique and stable.
 - [ ] `metadata` describes credentials, features, and limits.
-- [ ] `settings_schema` uses current schema fields.
+- [ ] Every keyed field has a settings alias and a matching persisted type.
 - [ ] `validate_configuration()` covers service-specific rules.
 - [ ] `build_http_request()` works for one-file uploads.
 - [ ] Gallery hooks are implemented if the service supports galleries.
 - [ ] Cover behavior is tested if the service supports covers.
 - [ ] Missing/invalid credentials produce clear errors.
 - [ ] Tests cover request shape and validation.
-- [ ] Build scripts/workflows include the plugin if it should ship.
+- [ ] Package verification includes the plugin if it should ship.
 - [ ] README/user docs are updated for user-visible service behavior.
 
 ## Related Docs
@@ -599,6 +579,3 @@ If you add a new active plugin, update the build scripts, release workflow, and 
 - [Architecture](../ARCHITECTURE.md)
 - [Build Troubleshooting](BUILD_TROUBLESHOOTING.md)
 - [Repository Layout](REPOSITORY_LAYOUT.md)
-
-- **Guide Version:** 2.7.0
-- **Last Updated:** 2026-06-30

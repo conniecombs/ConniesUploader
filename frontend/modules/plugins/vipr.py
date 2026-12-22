@@ -3,23 +3,20 @@
 
 # modules/plugins/vipr.py
 """
-Vipr.im plugin - Schema-based implementation with custom UI elements.
+Vipr.im image hosting plugin.
 
 Uploads run through the Go sidecar's transport; this plugin logs in on the
 upload job's session, builds each upload request, posts Vipr's upload result
 form back and reads the links from the result page (the Python upload path).
-Includes custom gallery refresh button functionality.
 """
 
 import re
-import threading
-from typing import TYPE_CHECKING, Dict, Any, List
+from typing import Dict, Any, List
 
 from bs4 import BeautifulSoup
 from .base import ImageHostPlugin
 from . import helpers
-from .. import api
-from ..credentials_manager import CredentialsManager
+from .. import api, config as app_config
 from ..upload_results import (
     UploadResult,
     collapse_text,
@@ -31,9 +28,6 @@ from ..upload_results import (
     upload_failure,
 )
 from loguru import logger
-
-if TYPE_CHECKING:
-    import customtkinter as ctk
 
 # Vipr's site. Login, the home page and the upload result form all live here;
 # the upload itself goes to the endpoint the home page's upload form names.
@@ -99,12 +93,7 @@ def _sentence(text: str) -> str:
 
 
 class ViprPlugin(ImageHostPlugin):
-    """Vipr.im image hosting plugin using schema-based UI with custom elements."""
-
-    def __init__(self):
-        self.vipr_galleries_map = {}
-        self.vipr_gallery_urls_map = {}
-        self.cb_gallery = None
+    """Upload to Vipr using the selected or automatically created gallery."""
 
     @property
     def id(self) -> str:
@@ -118,7 +107,7 @@ class ViprPlugin(ImageHostPlugin):
     def metadata(self) -> Dict[str, Any]:
         """Plugin metadata for Vipr.im"""
         return {
-            "version": "3.2.0",
+            "version": app_config.APP_VERSION,
             "author": "Connie's Uploader Team",
             "description": "Upload images to Vipr.im with dynamic gallery selection, cover support, and API-based uploads",
             "website": "https://vipr.im",
@@ -195,153 +184,20 @@ class ViprPlugin(ImageHostPlugin):
                 "default": False,
                 "advanced": True,
             },
+            {
+                "type": "text",
+                "key": "vipr_gal_id",
+                "label": "Gallery ID",
+                "default": "",
+                "advanced": True,
+            },
         ]
 
     def validate_configuration(self, config: Dict[str, Any]) -> List[str]:
         """Custom validation for Vipr configuration."""
         errors = []
-
-        # Convert cover_count to int (using helper)
         helpers.validate_cover_count(config, errors)
-
-        # Get gallery ID from map
-        gal_name = config.get("vipr_gallery_name", "")
-        gal_id = self.vipr_galleries_map.get(gal_name, "0")
-        config["vipr_gal_id"] = gal_id
-        gallery_url = self.vipr_gallery_urls_map.get(gal_name, "")
-        if gallery_url:
-            config["vipr_gallery_url"] = gallery_url
-            config["selected_gallery_url"] = gallery_url
-
         return errors
-
-    def render_settings(self, parent: "ctk.CTkFrame", current_settings: Dict[str, Any]):
-        """
-        Custom render to include gallery refresh button.
-
-        This overrides the auto-generated render to add custom UI elements
-        that can't be expressed in schema (interactive button + dynamic dropdown).
-        """
-        # First, render the schema-based fields
-        import customtkinter as ctk
-        from ..widgets import MouseWheelComboBox
-        from .schema_renderer import SchemaRenderer
-
-        renderer = SchemaRenderer()
-        ui_vars = renderer.render(parent, self.settings_schema, current_settings)
-
-        # Add custom gallery selection UI
-        ctk.CTkLabel(parent, text="─" * 40, text_color="gray").pack(pady=5)
-
-        ctk.CTkButton(
-            parent,
-            text="🔄 Refresh Galleries / Login",
-            command=lambda: self._refresh_galleries(parent),
-        ).pack(fill="x", pady=10)
-
-        # Gallery dropdown (dynamically populated)
-        gal_name = current_settings.get("vipr_gallery_name", "None")
-        ui_vars["vipr_gallery_name"] = ctk.StringVar(value=gal_name)
-
-        self.cb_gallery = MouseWheelComboBox(
-            parent, variable=ui_vars["vipr_gallery_name"], values=["None"]
-        )
-        self.cb_gallery.pack(fill="x")
-
-        return ui_vars
-
-    def get_configuration(self, ui_handle: Any) -> Dict[str, Any]:
-        """
-        Custom extraction to handle gallery name → ID mapping.
-        """
-        # Use schema renderer for standard fields
-        from .schema_renderer import SchemaRenderer, ValidationError
-
-        renderer = SchemaRenderer()
-        config, errors = renderer.extract_config(ui_handle, self.settings_schema)
-
-        # Add gallery name (custom field)
-        if "vipr_gallery_name" in ui_handle:
-            gal_name = ui_handle["vipr_gallery_name"].get()
-            config["vipr_gallery_name"] = gal_name
-
-            # Map gallery name to ID
-            gal_id = self.vipr_galleries_map.get(gal_name, "0")
-            config["vipr_gal_id"] = gal_id
-            gallery_url = self.vipr_gallery_urls_map.get(gal_name, "")
-            if gallery_url:
-                config["vipr_gallery_url"] = gallery_url
-                config["selected_gallery_url"] = gallery_url
-
-        # Add custom validation
-        custom_errors = self.validate_configuration(config)
-        if custom_errors:
-            errors.extend(custom_errors)
-
-        # Raise if validation failed
-        if errors:
-            raise ValidationError(errors)
-
-        return config
-
-    def _refresh_galleries(self, parent_widget) -> None:
-        """
-        Fetch galleries from Vipr API and update dropdown.
-
-        This is the custom functionality that can't be expressed in schema.
-        """
-        creds = self._load_vipr_credentials()
-        if not creds["vipr_user"] or not creds["vipr_pass"]:
-            logger.warning("Vipr credentials not found in keyring")
-            return
-
-        def _task():
-            try:
-                # Use the API wrapper which now calls the Go Sidecar
-                meta = api.get_vipr_metadata(creds)
-                galleries = (meta.get("galleries") if meta else None) or []
-                self.vipr_galleries_map = {
-                    g["name"]: g["id"] for g in galleries if g.get("name") and g.get("id")
-                }
-                self.vipr_gallery_urls_map = {
-                    g["name"]: g.get("url", "") for g in galleries if g.get("name") and g.get("url")
-                }
-                names = ["None"] + list(self.vipr_galleries_map.keys())
-                self._set_gallery_options(parent_widget, names)
-
-                if self.vipr_galleries_map:
-                    logger.info(f"Loaded {len(self.vipr_galleries_map)} Vipr galleries")
-                else:
-                    logger.warning("No galleries found or login failed")
-            except Exception as e:
-                logger.error(f"Vipr Refresh Error: {e}")
-
-        threading.Thread(target=_task, daemon=True).start()
-
-    @staticmethod
-    def _load_vipr_credentials() -> Dict[str, str]:
-        """Load Vipr credentials through the same keyring schema used by the dialog."""
-        creds = CredentialsManager.load_all_credentials()
-        return {
-            "vipr_user": (creds.get("vipr_user") or "").strip(),
-            "vipr_pass": (creds.get("vipr_pass") or "").strip(),
-        }
-
-    def _set_gallery_options(self, parent_widget, names: List[str]) -> None:
-        def _apply():
-            if self.cb_gallery is None:
-                return
-            self.cb_gallery.configure(values=names)
-            try:
-                if self.cb_gallery.get() not in names:
-                    self.cb_gallery.set("None")
-            except Exception as exc:
-                logger.debug(f"Could not normalize Vipr gallery selection: {exc}")
-
-        try:
-            parent_widget.after(0, _apply)
-        except Exception as exc:
-            logger.debug(f"Could not schedule Vipr gallery dropdown update: {exc}")
 
     def prepare_group(
         self, group, config: Dict[str, Any], context: Dict[str, Any], creds: Dict[str, Any]
@@ -576,13 +432,13 @@ class ViprPlugin(ImageHostPlugin):
 
     @staticmethod
     def _gallery_id_from_config(config: Dict[str, Any]) -> str:
-        # A batch's own gallery first, then the gallery chosen in the dropdown.
+        # A batch's own gallery takes precedence over the default.
         for key in ("gallery_id", "vipr_gal_id", "vipr_gallery_id"):
             value = str(config.get(key) or "").strip()
             if value and value not in {"0", "None"}:
                 return value
-        # A Gallery Manager pick only fills in a dropdown gallery whose id is
-        # not known yet (before a refresh); "None" in the dropdown means none.
+        # Older profiles can store a name without an ID. Respect an explicit
+        # empty choice even when there is a previous Gallery Manager pick.
         gallery_name = str(config.get("vipr_gallery_name") or "").strip()
         if "vipr_gallery_name" not in config or gallery_name not in {"", "None"}:
             value = str(config.get("selected_gallery_id") or "").strip()

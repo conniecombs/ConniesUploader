@@ -71,12 +71,18 @@ jobs:
         run: python scripts/maintenance/repair_dependencies.py
       - name: Repair Python dependency advisories
         run: pip-audit -r frontend/requirements.txt --fix
+      - name: Install Qt system libraries
+        run: sudo apt-get update && sudo apt-get install -y libegl1 libxkbcommon-x11-0 libxcb-cursor0
       - name: Validate Python repairs
+        env:
+          QT_QPA_PLATFORM: offscreen
+          PYTEST_QT_API: pyside6
+          PYTHON_KEYRING_BACKEND: keyring.backends.null.Keyring
         run: |
           python -m pip install -r frontend/requirements.txt
           python -m pip check
           cd frontend
-          python -m pytest tests -q -o addopts=''
+          python -m pytest tests tests_qt -q -o addopts=''
       - name: Create short-lived repair token
         id: app
         if: vars.CI_REPAIR_APP_ID != ''

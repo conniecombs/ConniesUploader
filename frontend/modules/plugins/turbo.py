@@ -23,6 +23,7 @@ from loguru import logger
 
 from .base import ImageHostPlugin
 from . import helpers
+from .. import config as app_config
 from ..result_matcher import resolve_from_result_page
 from ..upload_results import (
     UploadResult,
@@ -182,7 +183,7 @@ class TurboPlugin(ImageHostPlugin):
     def metadata(self) -> Dict[str, Any]:
         """Plugin metadata for TurboImageHost"""
         return {
-            "version": "3.2.0",
+            "version": app_config.APP_VERSION,
             "author": "Connie's Uploader Team",
             "description": "Upload images to TurboImageHost with optional authentication, dynamic endpoint configuration, and cover image support",
             "website": "https://www.turboimagehost.com",

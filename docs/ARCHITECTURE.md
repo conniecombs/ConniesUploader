@@ -1,23 +1,23 @@
 # Architecture
 
-## Current Status
+## Version 4.0.0
 
-- **Product Version:** v3.2.0
-- **Architecture Version:** v3.2.0
-- **Last Updated:** 2026-11-20
+Updated December 21, 2026.
 
-Connie's Uploader is a hybrid desktop app:
+Connie's Uploader uses a single **PySide6 / Qt Widgets** desktop interface.
+The application keeps the 3.x profile and system keyring. Python owns
+the window, settings, plugin discovery, templates, galleries, ViperGirls
+posting, host-specific requests, response parsing and output generation.
+Go runs as a local sidecar and handles concurrent HTTP transport, rate
+limits supplied by Python, retries, multipart streaming, cookie sessions
+and thumbnail generation. The processes exchange JSON events over standard
+input and output.
 
-- Python owns the GUI, user settings, plugin discovery, templates, galleries, ViperGirls posting, website-specific request sequencing/parsing, and output generation.
-- Go runs as a local sidecar process and owns concurrent transport execution, Python-provided rate limits, retries, generic HTTP request execution, multipart upload streaming, cookie/session mechanics, and thumbnail generation.
-- Python and Go communicate through JSON events over standard input and standard output.
-
-The upload model is plugin-driven, with two upload paths in v3.2.0 (see [Upload Paths](#upload-paths)):
-
-- **Python path** (every host: IMX, Pixhost, Imgur, Vipr, TurboImageHost, ImageBam): the plugin builds one resolved request per file, Go sends it on an isolated transport session and returns the host's raw answer, and the plugin's `parse_upload_response()` decides what it means.
-- **Legacy path** (only when the hidden `legacy_upload_parsing` setting is on, as a fallback for one release): the plugin's `build_http_request()` spec carries declarative login, parser and result-page hooks that Go executes.
-
-All host-specific logic is defined in Python. The Go sidecar has no knowledge of any specific image host or forum — it is a "dumb and fast" transport runner.
+All six hosts use the [Python upload path](#upload-paths) introduced in
+v3.2.0. Each plugin constructs a request and interprets the raw response
+returned by Go. The hidden `legacy_upload_parsing` setting still allows
+the sidecar to execute declarative login and parser hooks supplied by
+`build_http_request()`. This setting affects transport and parsing only.
 
 The Python/Go boundary is documented in [`TRANSPORT_CONTRACT.md`](TRANSPORT_CONTRACT.md).
 
@@ -37,25 +37,29 @@ Plugin discovery is automatic through `frontend/modules/plugin_manager.py`, whic
 ## Runtime Flow
 
 ```text
-main.py (in frontend/)
-  -> modules/ui/main_window.py compatibility wrapper
-  -> modules/ui/Main_Window/ organized main-window package
-  -> modules/plugin_manager.py
-  -> modules/plugins/<service>.py
-  -> modules/upload_manager.py
-  -> modules/sidecar.py
-  -> Go sidecar (in backend/): main.go, handlers.go, core/
-  -> sidecar events back to Python
-  -> output generation, history, optional ViperGirls posting
+frontend/main.py + launch_args.py
+  -> modules/ui_qt/app.py          QApplication and shutdown
+  -> modules/ui_qt/window.py       MainWindow and queue controls
+  -> modules/ui_qt/uploads.py      UploadSession
+  -> modules/upload_manager.py     host plugins and dispatch
+  -> modules/sidecar.py            SidecarBridge
+  -> backend/main.go, handlers.go, core/
+  -> modules/ui_qt/bridge.py       UploadInbox
+  -> queue model, output, history and approved posts
 ```
 
-For a typical upload:
+The repository launcher resolves file arguments before entering
+`frontend/`. Existing Explorer commands that supply `--ui qt --` still
+work. Startup shows the window and queues any supplied paths for import.
+It never starts an upload from a command-line path.
+
+### Upload sequence
 
 1. The GUI collects selected files, service settings, template choice, gallery choice, cover selections, and optional ViperGirls targets.
-2. Upload Checks validate obvious problems before work starts, including files, credentials, gallery settings, and posting targets.
-3. The selected plugin validates configuration. On the Python path it builds one resolved upload request per file; on the legacy path it builds a `HttpRequestSpec`.
+2. **Check upload** validates files, credentials, gallery settings and posting targets without sending files. **Start upload** also runs these checks.
+3. The selected plugin validates configuration. On the Python path it builds one resolved upload request per file. On the legacy path it builds an `HttpRequestSpec`.
 4. `UploadManager` sends upload jobs to `SidecarBridge` (on the Python path after opening a transport session and running the plugin's login step).
-5. The Go sidecar validates each file as it reaches a worker, applies Python-provided rate limits, executes the upload, retries transient transport failures, and emits correlated progress/result events. Every job carries the batch id of this Start, and `Stop Upload` sends a `cancel` for that batch. On the Python path Go reports each host answer raw and the plugin's parser, on a small worker pool, turns it into the result; on the legacy path Go's parser compatibility shim does.
+5. The Go sidecar validates each file as it reaches a worker, applies Python-provided rate limits, executes the upload, retries transient transport failures and emits correlated progress and result events. Every job carries the run's batch ID. **Stop** sends a `cancel` for that batch. On the Python path the sidecar returns each raw response to a small worker pool for plugin parsing. The legacy path uses Go's compatibility parser.
 6. Python stores results, generates template output, saves history, copies output when enabled, and queues optional ViperGirls posts.
 
 ## Upload Paths
@@ -77,17 +81,37 @@ Stop cancels the batch: the sidecar closes the batch's sessions, aborts its uplo
 
 ### GUI and Workflow
 
-- Main app shell and queue: `frontend/modules/ui/Main_Window/app.py` plus focused mixins under `frontend/modules/ui/Main_Window/`
-- Compatibility import wrapper: `frontend/modules/ui/main_window.py`
-- Drag and drop/file scanning: `frontend/modules/dnd.py`, `frontend/modules/file_handler.py`
-- Settings persistence: `frontend/modules/settings_manager.py`
-- Credentials: `frontend/modules/credentials_manager.py`
-- Upload orchestration: `frontend/modules/upload_manager.py`
-- Sidecar lifecycle/events: `frontend/modules/sidecar.py`
+Qt widgets and desktop integration live under `frontend/modules/ui_qt/`.
+The other modules in this table are relative to `frontend/modules/`.
 
-The GUI keeps user-facing controls synchronized with the upload job model. Worker Count is clamped to `1-16`, Thread Limit is clamped to `1-10`, and upload checks prevent or warn on invalid preflight state before starting work.
+| Area | Qt modules | Supporting modules |
+| --- | --- | --- |
+| Window, appearance, tray and Explorer | `window.py`, `desktop.py`, `explorer.py` | `config.py` |
+| File drops, scanning and previews | `imports.py`, `queue_view.py` | `queue_inputs.py`, `file_handler.py` |
+| Batch selection, covers, moves and status | `queue_view.py`, `queue_actions.py`, `batches.py` | `upload_queue.py` |
+| Host settings, keyring and recovery | `settings.py`, `credentials.py`, `diagnostics.py` | `host_settings.py`, `settings_manager.py`, `credentials_manager.py` |
+| Upload checks and event handling | `checks.py`, `uploads.py`, `bridge.py`, `progress.py`, `feedback.py` | `upload_manager.py`, `sidecar.py`, `upload_sessions.py` |
+| Templates and output recovery | `templates.py`, `uploads.py` | `template_manager.py`, `group_output.py`, `output_files.py` |
+| Gallery management | `galleries.py` | `gallery_service.py`, `gallery_cache.py`, `upload_galleries.py` |
 
-Row states are `pending`, `queued`, `uploading`, and the terminal states `success`, `failed`, and `cancelled`. A row counts toward batch completion the first time it enters a terminal state; the sidecar's `Failed` status followed by an `error` event only refines the failure reason. On the Python upload path the non-terminal `Uploaded` status (the host answered, its answer is being parsed) shows as "Processing". `Stop Upload` sets the cancel flag, sends the sidecar a `cancel` for the current batch id, and the window reaches a normal completion once every row is terminal. `Start` and `Retry Failed` refuse to run while an upload is in progress or being finalized.
+The queue is a `QTreeView` backed by a `QAbstractItemModel`. Delegates
+paint individual rows. A worker scans files and decodes scaled previews.
+Queued signals deliver rows and images to the GUI thread. The import
+token keeps late previews from populating a replacement queue.
+
+`UploadInbox` combines the manager's result and progress streams into a
+single ordered queue. A queued Qt signal drains up to 512 events at a time.
+Each run has a generation number. Clearing the queue retires that generation,
+so a late event cannot update a re-added file with the same path.
+
+Row states are `pending`, `queued`, `uploading`, and the terminal states
+`success`, `failed` and `cancelled`. A row counts toward batch completion
+the first time it enters a terminal state. An error event after `Failed`
+can refine the reason. The intermediate `Uploaded` event shows as
+**Processing** while the plugin parses the host's response. **Stop** sets
+the cancel flag and the run finishes when every row is terminal.
+**Start upload** and **Retry failed** stay disabled during uploads and
+finalization.
 
 ### Plugins
 
@@ -109,7 +133,12 @@ Legacy `initialize_session()` and `upload_file()` hooks remain for compatibility
 
 `frontend/modules/template_manager.py` stores custom templates at `~/.conniesuploader/templates.json` and migrates legacy `user_templates.json` files automatically.
 
-The template engine supports:
+The editor and batch dialogs show up to 12 sample images. Conditions on
+`#image_count#` use the full batch count. Final rendering includes the
+whole batch. If only a links file failed, saving again writes the missing
+file without repeating the upload or duplicating saved output.
+
+The template engine supports the following features.
 
 - Basic placeholders such as `#url#`, `#thumb_url#`, `#all_images#`
 - Batch/service/thread placeholders such as `#batch_name#`, `#folder_size#`, `#service#`, `#thread_name#`, `#thread_id#`
@@ -142,21 +171,33 @@ Gallery list/create flows distinguish unsupported service, missing credentials, 
 
 ### ViperGirls Posting
 
-Code layout: `modules/viper_storage.py` owns the JSON files (targets, history, scheduled posts) behind one storage lock; `modules/viper_client.py` owns the forum workflow (titles, login, replies, scheduler) and talks only to the sidecar transport; `modules/viper_ui.py` owns the Tk windows. `modules/viper_api.py` is a compatibility facade that re-exports those names and refuses assignments, so a monkeypatch must target the owning module.
-
-ViperGirls automation is a post-upload workflow, not part of the image-host upload itself.
+`modules/viper_storage.py` protects the targets, history and schedule
+files with one storage lock. `modules/viper_client.py` handles titles,
+login, replies and scheduling through the sidecar. The dialogs live in
+`ui_qt/viper.py`, `ui_qt/viper_posts.py` and `ui_qt/scheduled.py`. The
+`modules/viper_api.py` compatibility facade re-exports storage and client
+functions. Tests must patch the owning module.
 
 - Saved targets: `~/.conniesuploader/saved_threads.json`
 - Posting history: `~/.conniesuploader/posting_history.json`
 - Scheduled posts: `~/.conniesuploader/scheduled_posts.json`
 - Thread IDs are parsed and validated before upload when posting is selected.
-- Optional preview/confirmation can show batch name, target name, thread ID, and generated post content before posting.
+- **Start upload** and **Retry failed** require confirmation for targeted batches. The dialog shows the batch, target, thread ID and sample text.
 - History rows can copy post text, copy errors, and open target threads.
-Python owns the ViperGirls page workflow: it logs in, fetches the live reply form through the sidecar, parses the current HTML form, copies its fields, overrides the message/title fields, and sends Go only a resolved generic HTTP request to execute.
 
-Scheduled posts are Python-owned too. The scheduler wakes periodically, loads pending records, performs the same form-aware ViperGirls login/post path, and updates each record to `posted` or `failed` one at a time under the shared storage lock.
+`PostingPlan` captures the approved destinations and credentials. Once
+uploads, saves and gallery finalization complete, it queues eligible
+replies for `AutoPoster` in the original batch order. Editing or deleting
+a saved target clears batch assignments that no longer map to the same
+thread. Python reads the live reply form, sets the message and title,
+and sends the resolved request via the Go transport. Replies use
+`literal_values` and disable transport retries. A lost session allows
+one re-login.
 
-The AutoPoster is session-based. At upload start the window registers, in on-screen order, the batch indexes of groups that have a posting target. A group whose upload fails or is cancelled calls `skip`, so the worker never waits on a batch that will not post. Credentials come from a provider callable, so changes in the Credentials dialog apply to the next session. Replies are sent with `literal_values`, without transport retries, and with one re-login if the session was lost.
+Scheduled posting starts **off** at every launch. Enabling **Tools → Run
+scheduled posts** can send overdue posts immediately. While enabled,
+the scheduler checks pending records periodically and records each
+result under the shared storage lock.
 
 ## Go Responsibilities
 
@@ -176,13 +217,13 @@ Go owns:
 - Cookie/session mechanics, including an on-demand cookie reset for logins and isolated transport sessions (`session_open` / `session_close`, reaped after 30 idle minutes)
 - Raw upload responses (`raw_response`) for the Python upload path
 - Thumbnail generation, capped at 50 megapixels
-- Legacy parser/pre-request/batch-resolve compatibility for upload specs of hosts not yet migrated
+- Parser, pre-request and batch-resolution support for the legacy upload setting
 
 Go does **not** contain any host-specific knowledge. All service-specific behavior is defined by Python modules and plugins.
 
 ### Generic HTTP Runner
 
-The generic runner supports two action types:
+The generic runner supports the following actions.
 
 **`http_upload`** — File upload with multipart construction:
 - Raw mode (`raw_response`): one literal request per file from `file_requests`, sent on the job's transport session (`session_id`), answered with the raw `response_body`, `status_code` and `final_url` whatever the status; `sequential` uploads the files one at a time in list order
@@ -211,7 +252,7 @@ Regex selectors are supplied by plugin code. They should be compiled with gracef
 | --- | --- |
 | App settings | `~/.conniesuploader/user_settings.json` |
 | Credentials | System keyring |
-| Session output | `Output/` |
+| Session output | User-selected directory, initially `Output/` in the working directory |
 | Persistent output history | `~/.conniesuploader/history/` |
 | Templates | `~/.conniesuploader/templates.json` |
 | Legacy settings/templates | repo-local `user_settings.json` and `user_templates.json` migrated automatically |
@@ -244,8 +285,8 @@ Known hardening opportunities:
 
 ## Performance Characteristics
 
-- Worker Count is user-configurable and clamped to `1-16`.
-- Upload Thread Limit is user-configurable and clamped to `1-10`.
+- **Worker count** is limited to 1–16.
+- **Thread limit** is limited to 1–10.
 - The sidecar streams files rather than loading whole uploads into memory.
 - Large batches are supported, with Python doing UI-friendly queue/progress updates and Go handling concurrent network work.
 - Thumbnail preview generation is intentionally separate from upload execution.
@@ -254,7 +295,8 @@ Known hardening opportunities:
 
 Current coverage includes both Python and Go tests:
 
-- `cd frontend && pytest tests/ -v`
+- `cd frontend && python -m pytest tests/ tests_qt/ -v`
+- `python -m unittest discover -s scripts/maintenance/tests -v`
 - `cd backend && go test ./...`
 - `cd backend && go vet ./...`
 - `cd frontend && flake8 main.py modules/ --max-line-length=120 --ignore=E203,E501,W503 --exclude=__pycache__`
@@ -262,6 +304,17 @@ Current coverage includes both Python and Go tests:
 - CI also runs `govulncheck`, `pip-audit`, and Go/Python linting.
 
 Important tested areas include plugin discovery, schema rendering, settings validation, sidecar behavior, template parsing/migration, Gallery Manager normalization/cache behavior, ViperGirls target/history behavior, upload preflight checks, build contracts, and Go-side upload helpers.
+
+The Qt tests use real widgets through `pytest-qt` and default to the
+offscreen Qt platform. Local host fixtures exercise the Go engine,
+saved output, cancellation, restart and retry. Check clipboard exchange,
+native dialogs, tray behavior, screen readers and file drops on an
+interactive desktop as well.
+
+All builders call [package_app.py](../scripts/maintenance/package_app.py).
+It verifies the embedded engine, six plugins, Qt Widgets and the native
+platform driver against PyInstaller's archive. Legacy UI modules and
+Tcl/Tk runtime files cause verification to fail.
 
 ## Adding a New Service
 
@@ -273,7 +326,9 @@ Preferred path:
 4. Implement `validate_configuration()` if the schema cannot express all rules.
 5. Implement `build_raw_upload_request()` and `parse_upload_response()` (plus `open_upload_session()` if the host needs a login or token); see "How to migrate a host" in the v3.2.0 design.
 6. Add focused tests for config validation, the generated request, and the parser on recorded host answers.
-7. Run `cd frontend && pytest tests/ -v` and `cd backend && go test ./...`.
+7. Add the plugin to the package verification list and its tests. Run
+   `cd frontend && python -m pytest tests/ tests_qt/ -v` and
+   `cd backend && go test ./...` from the repository root.
 
 Only add Go code for generic transport capability. Host parsing, website decisions, and response interpretation belong in Python.
 

@@ -13,7 +13,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR"
 
 APP_NAME="ConniesUploader"
-VERSION="3.2.0"
+VERSION="4.0.0"
 PYTHON_MIN_MINOR=11
 PYTHON_MAX_MINOR=13
 GO_VERSION_MIN="1.26.10"
@@ -24,18 +24,12 @@ PLATFORM="$(uname -s)"
 
 case "$PLATFORM" in
     MINGW*|MSYS*|CYGWIN*)
-        SIDECAR_NAME="uploader.exe"
         DIST_EXE="dist/$APP_NAME.exe"
-        ADD_DATA_SEP=";"
         VENV_PYTHON="$VENV_DIR/Scripts/python.exe"
-        PYI_ARCHIVE_VIEWER="$VENV_DIR/Scripts/pyi-archive_viewer.exe"
         ;;
     *)
-        SIDECAR_NAME="uploader"
         DIST_EXE="dist/$APP_NAME"
-        ADD_DATA_SEP=":"
         VENV_PYTHON="$VENV_DIR/bin/python"
-        PYI_ARCHIVE_VIEWER="$VENV_DIR/bin/pyi-archive_viewer"
         ;;
 esac
 
@@ -142,7 +136,7 @@ install_packages() {
 }
 
 check_python() {
-    print_step "1/6" "Checking Python installation..."
+    print_step "1/4" "Checking Python installation..."
 
     if ! find_python; then
         print_warning "Compatible Python not found. Attempting to install via package manager..."
@@ -158,22 +152,10 @@ check_python() {
     local python_version
     python_version="$($PYTHON_CMD --version 2>&1 | awk '{print $2}')"
     echo "  - Found Python $python_version via $PYTHON_CMD"
-
-    if ! "$PYTHON_CMD" -c "import tkinter" >/dev/null 2>&1; then
-        print_warning "tkinter module not found. Attempting to install via package manager..."
-        install_packages "python3-tk" "tcl-tk" "python3-tkinter" "tk" || exit 1
-        
-        if ! "$PYTHON_CMD" -c "import tkinter" >/dev/null 2>&1; then
-            print_error "Failed to install tkinter via package manager."
-            echo "Install your system's tkinter package manually and rerun this script."
-            exit 1
-        fi
-    fi
-    echo "  - Python tkinter module is available"
 }
 
 check_go() {
-    print_step "2/6" "Checking Go installation..."
+    print_step "2/4" "Checking Go installation..."
 
     local go_missing=false
     if ! command -v go >/dev/null 2>&1; then
@@ -209,39 +191,8 @@ check_go() {
     echo "  - Found Go $go_version"
 }
 
-build_go_sidecar() {
-    print_step "3/6" "Building Go sidecar..."
-
-    cd backend
-
-    if [ ! -f "go.mod" ]; then
-        print_error "go.mod not found in backend!"
-        exit 1
-    fi
-    if [ ! -f "main.go" ]; then
-        print_error "main.go not found in backend!"
-        exit 1
-    fi
-
-    echo "  - Downloading Go modules..."
-    go mod download
-
-    echo "  - Compiling optimized binary..."
-    go build -ldflags="-s -w" -o "../$SIDECAR_NAME" .
-
-    cd ..
-
-    if [ ! -f "$SIDECAR_NAME" ]; then
-        print_error "Failed to build uploader binary!"
-        exit 1
-    fi
-
-    chmod +x "$SIDECAR_NAME"
-    echo "  - Go sidecar built successfully"
-}
-
 setup_python_env() {
-    print_step "4/6" "Setting up Python environment..."
+    print_step "3/4" "Setting up Python environment..."
 
     if [ ! -f "frontend/requirements.txt" ]; then
         print_error "frontend/requirements.txt not found!"
@@ -273,75 +224,14 @@ setup_python_env() {
 }
 
 build_executable() {
-    print_step "5/6" "Building final executable..."
-
-    if [ ! -f "$SIDECAR_NAME" ]; then
-        print_error "$SIDECAR_NAME binary not found! Build Go sidecar first."
-        exit 1
-    fi
-
-    echo "  - Packaging with PyInstaller..."
-    cd frontend
-    "$VENV_PYTHON" -m PyInstaller --noconsole --onefile --clean \
-        --name "$APP_NAME" \
-        --icon "../packaging/logo.ico" \
-        --add-data "../$SIDECAR_NAME$ADD_DATA_SEP." \
-        --add-data "../packaging/logo.ico$ADD_DATA_SEP." \
-        --additional-hooks-dir "../packaging/pyinstaller_hooks" \
-        --distpath "../dist" \
-        --workpath "../build" \
-        --specpath "../packaging" \
-        --collect-all tkinterdnd2 \
-        --exclude-module modules.ui_qt --exclude-module PySide6 --exclude-module shiboken6 \
-        --collect-submodules modules.plugins \
-        --hidden-import modules.plugins.imx \
-        --hidden-import modules.plugins.pixhost \
-        --hidden-import modules.plugins.vipr \
-        --hidden-import modules.plugins.turbo \
-        --hidden-import modules.plugins.imagebam \
-        --hidden-import modules.plugins.imgur \
-        main.py
-    cd ..
+    print_step "4/4" "Building and checking the Go sidecar and PySide6 application..."
+    "$VENV_PYTHON" scripts/maintenance/package_app.py
 
     if [ ! -f "$DIST_EXE" ]; then
         print_error "Build failed! No executable found in dist/ folder."
         exit 1
     fi
-
     chmod +x "$DIST_EXE"
-    echo "  - Executable built successfully"
-}
-
-verify_build() {
-    print_step "6/6" "Verifying build..."
-
-    local archive_list
-    archive_list="$(mktemp)"
-    trap "rm -f '$archive_list'" EXIT
-
-    if [ ! -x "$PYI_ARCHIVE_VIEWER" ]; then
-        print_error "pyi-archive_viewer not found in virtual environment."
-        rm -f "$archive_list"
-        exit 1
-    fi
-
-    echo "l" | "$PYI_ARCHIVE_VIEWER" "$DIST_EXE" >"$archive_list" 2>/dev/null
-
-    if ! grep -Fq "$SIDECAR_NAME" "$archive_list"; then
-        print_error "uploader sidecar was not bundled into $APP_NAME."
-        rm -f "$archive_list"
-        exit 1
-    fi
-    echo "  - Go sidecar bundled"
-
-    if ! grep -Fq "tkinterdnd2" "$archive_list"; then
-        print_error "tkinterdnd2 assets were not bundled."
-        rm -f "$archive_list"
-        exit 1
-    fi
-    echo "  - tkinterdnd2 assets bundled"
-
-    rm -f "$archive_list"
 
     local size
     size="$(du -h "$DIST_EXE" | cut -f1)"
@@ -407,10 +297,8 @@ main() {
 
     check_python
     check_go
-    build_go_sidecar
     setup_python_env
     build_executable
-    verify_build
     show_success
 }
 

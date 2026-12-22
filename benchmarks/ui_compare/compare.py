@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Compare real queue widgets in fresh processes, without network or accounts."""
+"""Measure the Qt upload queue in fresh processes, without network or accounts."""
 
 import argparse
 import json
@@ -37,7 +37,7 @@ def link(path):
 
 
 def events(paths):
-    # Four progress-queue entries per file, below Tk's 50 per-tick budget.
+    # Replay progress in bounded bursts.
     for offset in range(0, len(paths), 10):
         chunk = paths[offset : offset + 10]
         burst = [("prog", path, tick) for tick in (0.25, 0.75) for path in chunk]
@@ -103,40 +103,20 @@ class Probes:
         return round(1000 * sorted(self.delays)[math.ceil(len(self.delays) * 0.95) - 1], 2)
 
 
-def measure(toolkit, count, group_count):
+def measure(count, group_count):
+    from .qt_bench import QtBench
+
     groups, previews = workload(count, group_count)
-    if toolkit == "tk":
-        from .tk_bench import TkBench, gui_limits
-
-        ui = TkBench()
-    else:
-        from .qt_bench import QtBench
-
-        ui = QtBench()
-    result = {"toolkit": toolkit, "files": count, "groups": group_count}
+    ui = QtBench()
+    result = {"toolkit": "qt", "files": count, "groups": group_count}
     try:
         probes = Probes(ui)
         ui.begin_import(groups, previews)
-        while True:
-            complete = ui.import_tick()
-            elapsed = probes.flush()
-            if "first_ms" not in result and not ui.first_visible():
-                raise AssertionError("The first row was not laid out")
-            result.setdefault("first_ms", elapsed)
-            result["loaded"] = ui.loaded()
-            if toolkit == "tk":
-                for kind, (used, quota) in gui_limits().items():
-                    result[kind] = used
-                    if used >= 0.8 * quota:
-                        result["stop"] = f"{used}/{quota} {kind} objects, 80% guard"
-                        break
-            if complete or "stop" in result:
-                break
-            # Same pause between import ticks as UploaderApp.update_ui_loop.
-            probes.wait(perf_counter() + 0.010)
+        elapsed = probes.flush()
+        if not ui.first_visible():
+            raise AssertionError("The first row was not laid out")
+        result.update(first_ms=elapsed, loaded=ui.loaded())
         result.update(import_ms=elapsed, import_p95_ms=probes.p95(), peak_mib=peak_mib())
-        if "stop" in result:
-            return result
         if ui.loaded() != count:
             raise AssertionError(f"Only loaded {ui.loaded()} of {count}")
         replay = list(events(list(previews)))
@@ -157,7 +137,7 @@ def measure(toolkit, count, group_count):
         ui.close()
 
 
-def run_one(toolkit, case):
+def run_one(case):
     with tempfile.TemporaryDirectory() as directory:
         env = os.environ.copy()
         env.update(dict.fromkeys(("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA"), directory))
@@ -168,7 +148,6 @@ def run_one(toolkit, case):
             "-m",
             "benchmarks.ui_compare.compare",
             "--worker",
-            toolkit,
             case,
         ]
         output = subprocess.check_output(cmd, env=env, timeout=300, text=True)
@@ -179,18 +158,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--case", choices=CASES, action="append")
     parser.add_argument("--repeat", type=int, default=3)
-    parser.add_argument("--worker", nargs=2, help=argparse.SUPPRESS)
+    parser.add_argument("--worker", choices=CASES, help=argparse.SUPPRESS)
     args = parser.parse_args()
     if args.worker:
-        toolkit, case = args.worker
-        print(json.dumps(measure(toolkit, *map(int, case.split("x")))))
+        print(json.dumps(measure(*map(int, args.worker.split("x")))))
         return
     if args.repeat < 1:
         parser.error("--repeat must be positive")
     for case in args.case or CASES:
-        for trial in range(args.repeat):
-            for toolkit in (("tk", "qt") if trial % 2 == 0 else ("qt", "tk")):
-                print(json.dumps(run_one(toolkit, case)), flush=True)
+        for _ in range(args.repeat):
+            print(json.dumps(run_one(case)), flush=True)
 
 
 if __name__ == "__main__":

@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.0] - 2026-12-21
+
+### Changed
+
+- PySide6 is now the sole desktop interface. The application, all six active plugins and build scripts use version 4.0.0.
+- The queue supports grouped drag and drop, fast previews, cover selection, batch options, keyboard navigation and reports. Failed files and incomplete output saves can be retried separately.
+- Connie’s C replaces the old application icon. The same artwork appears in the window, tray and packaged app.
+- The existing 3.x profile, template formats and system keyring identifiers remain in use. Scheduled posting requires explicit activation on each launch.
+
+### Removed
+
+- Removed the Tk interface, runtime dependencies, old widget renderer, compatibility build switches and dual-interface launchers. Existing Qt beta Explorer shortcuts still open their folders.
+
 ## [3.2.0] - 2026-11-20
 
 v3.2.0 fixes the 40 bugs found in a full bug hunt of v3.1.3, plus the defects four follow-up code reviews found in those fixes and in the new code, and moves upload sessions and upload-result parsing from the Go sidecar into the Python host plugins. The sidecar is now transport only for every host; the legacy Go parsing stays available behind a setting for one release.
