@@ -4,7 +4,7 @@
 from pathlib import Path
 from unittest.mock import Mock
 
-from PIL import Image
+from PySide6.QtGui import QColor, QImage
 from PySide6.QtWidgets import QMessageBox
 
 from modules import file_handler
@@ -14,12 +14,13 @@ from modules.ui_qt import uploads
 def image(tmp_path, name):
     path = tmp_path / name
     path.parent.mkdir(parents=True, exist_ok=True)
-    Image.new("RGB", (70, 40), "teal").save(path)
+    canvas = QImage(70, 40, QImage.Format_RGB32)
+    canvas.fill(QColor("teal"))
+    assert canvas.save(str(path))
     return str(path)
 
 
 def test_preview_worker_returns_a_scaled_image_for_the_gui(tmp_path):
-    from PySide6.QtGui import QImage
     from modules import config
     from modules.ui_qt.imports import preview
 

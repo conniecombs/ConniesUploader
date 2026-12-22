@@ -9,9 +9,9 @@ The application keeps the 3.x profile and system keyring. Python owns
 the window, settings, plugin discovery, templates, galleries, ViperGirls
 posting, host-specific requests, response parsing and output generation.
 Go runs as a local sidecar and handles concurrent HTTP transport, rate
-limits supplied by Python, retries, multipart streaming, cookie sessions
-and thumbnail generation. The processes exchange JSON events over standard
-input and output.
+limits supplied by Python, retries, multipart streaming and cookie sessions.
+The processes exchange JSON events over standard input and output.
+Go still supports the `generate_thumb` command for compatibility.
 
 All six hosts use the [Python upload path](#upload-paths) introduced in
 v3.2.0. Each plugin constructs a request and interprets the raw response
@@ -95,7 +95,8 @@ The other modules in this table are relative to `frontend/modules/`.
 | Gallery management | `galleries.py` | `gallery_service.py`, `gallery_cache.py`, `upload_galleries.py` |
 
 The queue is a `QTreeView` backed by a `QAbstractItemModel`. Delegates
-paint individual rows. A worker scans files and decodes scaled previews.
+paint individual rows. A worker scans files and decodes scaled previews
+directly with Qt's `QImageReader`.
 Queued signals deliver rows and images to the GUI thread. The import
 token keeps late previews from populating a replacement queue.
 

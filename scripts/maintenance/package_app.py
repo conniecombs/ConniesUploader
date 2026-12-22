@@ -22,7 +22,7 @@ EXCLUDED = (
     "tkinterdnd2",
     "pystray",
     "pyperclip",
-    "PIL.ImageTk",
+    "PIL",
 )
 
 
@@ -99,12 +99,15 @@ def verify_package(archive):
         for name in files
         if re.search(
             r"(?i)(?:^|/)(?:_tkinter\.|_t(?:cl|k)_data/|customtkinter/|tkinter|tkdnd|"
+            r"PIL/|pillow[.-]|"
             r"(?:lib)?(?:tcl|tk)(?:\d|\.framework/))",
             name,
         )
     )
     if forbidden:
-        raise RuntimeError("Unexpected legacy UI files: " + ", ".join(sorted(forbidden)))
+        raise RuntimeError(
+            "Unexpected legacy UI or image libraries: " + ", ".join(sorted(forbidden))
+        )
     return sorted(name for name in files if name.startswith(("PySide6/", "shiboken6/")))
 
 

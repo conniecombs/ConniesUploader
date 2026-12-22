@@ -117,7 +117,7 @@ incomplete.
 | Missing platform driver | Check for `qwindows.dll` on Windows, `libqcocoa.dylib` on macOS or `libqxcb.so` on Linux. Rebuild on the target OS with its native Qt installation. |
 | Missing `logo.png` or incorrect app icon | Check the [packaging assets](REPOSITORY_LAYOUT.md#packaging-assets). After editing `logo.svg`, run `python scripts/maintenance/render_icons.py` and rebuild. |
 | Missing a host module | Check [plugin discovery](#plugin-discovery). |
-| Unexpected legacy UI files | Check the named modules for old imports. The verifier rejects the retired toolkit and its runtime files. Rebuild from current sources with the shared packager. |
+| Unexpected legacy UI or image libraries | Check the named modules for old imports. The verifier rejects Tk and Pillow modules and bundled libraries. Rebuild from current sources with the shared packager. |
 
 ## Plugin Discovery
 

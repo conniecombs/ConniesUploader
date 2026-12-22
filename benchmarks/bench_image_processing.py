@@ -5,15 +5,12 @@
 Benchmarks for image processing operations including thumbnail generation.
 """
 
-import time
 import tempfile
-import sys
-import os
+import time
 from pathlib import Path
-from PIL import Image
 
-# Add parent directory to path for imports
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor, QImage, QImageReader
 
 
 class BenchmarkResult:
@@ -40,16 +37,31 @@ class BenchmarkResult:
 
 def create_test_image(path: Path, size: tuple = (1920, 1080)) -> Path:
     """Create a test image file."""
-    # Create a simple gradient image
-    img = Image.new("RGB", size, color=(73, 109, 137))
-    img.save(path, "JPEG", quality=95)
+    img = QImage(*size, QImage.Format_RGB32)
+    img.fill(QColor(73, 109, 137))
+    if not img.save(str(path), "JPEG", 95):
+        raise OSError(f"Could not create test image {path}")
     return path
 
 
-def bench_pil_operations():
-    """Benchmark PIL image operations."""
+def read_image(path: Path, *, thumbnail: bool = False) -> QImage:
+    """Decode a JPEG or request a scaled preview as the Qt importer does."""
+    reader = QImageReader(str(path))
+    reader.setAutoTransform(True)
+    if thumbnail:
+        size = reader.size()
+        size.scale(100, 100, Qt.KeepAspectRatio)
+        reader.setScaledSize(size)
+    image = reader.read()
+    if image.isNull():
+        raise OSError(f"Could not read {path}: {reader.errorString()}")
+    return image
+
+
+def bench_qt_operations():
+    """Benchmark Qt image operations."""
     print("\n" + "=" * 100)
-    print("PIL IMAGE OPERATIONS BENCHMARKS")
+    print("QT IMAGE OPERATIONS BENCHMARKS")
     print("=" * 100)
 
     with tempfile.TemporaryDirectory() as tmpdir:
@@ -67,8 +79,7 @@ def bench_pil_operations():
             iterations = 100
             start = time.perf_counter()
             for _ in range(iterations):
-                img = Image.open(img_path)
-                img.close()
+                read_image(img_path)
             end = time.perf_counter()
 
             total_time = end - start
@@ -88,9 +99,7 @@ def bench_pil_operations():
             iterations = 100
             start = time.perf_counter()
             for _ in range(iterations):
-                img = Image.open(img_path)
-                img.thumbnail((100, 100))
-                img.close()
+                read_image(img_path, thumbnail=True)
             end = time.perf_counter()
 
             total_time = end - start
@@ -110,9 +119,7 @@ def bench_pil_operations():
             iterations = 100
             start = time.perf_counter()
             for _ in range(iterations):
-                img = Image.open(img_path)
-                img.resize((800, 600))
-                img.close()
+                read_image(img_path).scaled(800, 600, Qt.IgnoreAspectRatio, Qt.SmoothTransformation)
             end = time.perf_counter()
 
             total_time = end - start
@@ -153,8 +160,7 @@ def bench_batch_operations():
             start = time.perf_counter()
             for _ in range(iterations):
                 for img_path in images:
-                    img = Image.open(img_path)
-                    img.close()
+                    read_image(img_path)
             end = time.perf_counter()
 
             total_time = end - start
@@ -174,9 +180,7 @@ def bench_batch_operations():
             start = time.perf_counter()
             for _ in range(iterations):
                 for img_path in images:
-                    img = Image.open(img_path)
-                    img.thumbnail((100, 100))
-                    img.close()
+                    read_image(img_path, thumbnail=True)
             end = time.perf_counter()
 
             total_time = end - start
@@ -200,7 +204,7 @@ def main():
     print("║" + " " * 20 + "CONNIE'S UPLOADER - IMAGE PROCESSING BENCHMARKS" + " " * 31 + "║")
     print("╚" + "=" * 98 + "╝")
 
-    bench_pil_operations()
+    bench_qt_operations()
     bench_batch_operations()
 
     print("\n" + "=" * 100)

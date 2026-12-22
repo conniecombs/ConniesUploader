@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 import pytest
-from PIL import Image
+from PySide6.QtGui import QColor, QImage
 
 from modules import config
 from modules.plugins import imagebam, imgur, imx, turbo, vipr
@@ -112,9 +112,10 @@ def test_saved_host_link(qtbot, tmp_path, monkeypatch, host, bridge):  # noqa: F
     window.host.auto_gallery.setChecked(False)
     assert window.host.plugin.id == service
     assert not window.host.issues(credentials)
-    image = tmp_path / "queue.jpg"
-    Image.new("RGB", (64, 64), "orange").save(image)
-    path = str(image)
+    path = str(tmp_path / "queue.jpg")
+    image = QImage(64, 64, QImage.Format_RGB32)
+    image.fill(QColor("orange"))
+    assert image.save(path)
     group = window.view.add_group("Test", [path], {})
     window.start()
     assert window.uploads.busy, window.activity.toPlainText()

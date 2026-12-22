@@ -5,19 +5,15 @@
 
 from __future__ import annotations
 
-import base64
-import io
 import os
 import re
 from pathlib import Path
 from typing import Iterable, List, Literal, Optional, Tuple, Union
 
-from PIL import Image
 from loguru import logger
 
 from modules import config
 from modules.exceptions import InvalidFileException
-from modules.sidecar import SidecarBridge
 
 VALID_EXTENSIONS = config.VALID_EXTENSIONS
 MAX_SCAN_FILES = getattr(config, "MAX_SCAN_FILES", 1000)
@@ -263,30 +259,6 @@ def get_folder_batches(
         raise InvalidFileException(f"Error scanning directory '{directory}': {exc}") from exc
 
     return batches
-
-
-def generate_thumbnail(file_path: str) -> Optional[Image.Image]:
-    """Generate thumbnail using the Go sidecar process."""
-    try:
-        validate_file_extension(file_path)
-        validate_regular_file(file_path)
-    except InvalidFileException as exc:
-        logger.warning(f"Thumbnail validation failed for {file_path}: {exc}")
-        return None
-
-    payload = {"action": "generate_thumb", "files": [file_path], "config": {"width": "100"}}
-
-    bridge = SidecarBridge.get()
-    resp = bridge.request_sync(payload, timeout=2)
-
-    if resp.get("status") == "success" and resp.get("data"):
-        try:
-            image_data = base64.b64decode(resp["data"])
-            return Image.open(io.BytesIO(image_data))
-        except Exception as exc:
-            logger.warning(f"Thumbnail decode error for {file_path}: {exc}")
-            return None
-    return None
 
 
 def sanitize_filename(filename: str, max_length: int = 200) -> str:

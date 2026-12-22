@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- Removed the Pillow dependency. Qt now handles image previews, test images, benchmarks and desktop icon generation.
 - Removed the Tk interface, runtime dependencies, old widget renderer, compatibility build switches and dual-interface launchers. Existing Qt beta Explorer shortcuts still open their folders.
 
 ## [3.2.0] - 2026-11-20

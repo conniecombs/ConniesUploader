@@ -4,9 +4,6 @@
 # Desktop interface and native drag and drop
 PySide6-Essentials==6.12.1
 
-# Image Processing
-Pillow==13.0.0
-
 # HTML Parsing
 beautifulsoup4==4.15.0
 

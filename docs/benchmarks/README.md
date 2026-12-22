@@ -13,24 +13,30 @@ Tests the performance of file scanning, validation, and processing operations:
 - Nested directory scanning
 
 ### 2. Image Processing Benchmarks (`bench_image_processing.py`)
-Tests the performance of image processing operations:
-- Image loading (small, medium, large)
-- Thumbnail generation
-- Image resizing
-- Batch processing operations
+The Qt benchmark uses generated JPEGs at 800×600, 1920×1080 and 3840×2160.
+It measures full decoding, proportional thumbnails within 100×100 pixels,
+resizing to 800×600 and batches of 10, 50 and 100 images. Full decode
+timings include reading the pixels. Establish a fresh baseline before
+comparing them with earlier measurements that only opened the file.
 
 ### 3. Upload Progress (`bench_upload_progress.py`)
 
-The offline benchmark feeds successful results and terminal status events through the
-app's queues using fake widgets from the frontend tests. It covers single groups of
-25, 500 and 1,000 files, plus 1,000 files split across 20 groups. It checks that every
-file finishes and each group triggers exactly one successful output callback.
+The offline benchmark records successful results and completion events in
+the app's upload batches. It covers single groups of 25, 500 and 1,000 files,
+plus 1,000 files split across 20 groups. Each batch must finish with the
+expected number of results.
 
-### 4. Tk and PySide6 queues (`benchmarks/ui_compare`)
+### 4. PySide6 queue (`benchmarks/ui_compare`)
 
-The [queue comparison and migration decision](UI_COMPARISON.md) covers real
-widgets, synthetic input delay, memory and frozen startup. It includes
-instructions for the optional offline Qt demo and a separate test environment.
+The Qt workload generates PNG previews in memory and measures the actual
+queue's import time, input delay, memory use and progress updates. Run the
+following commands from the repository root. See the [original queue
+comparison](UI_COMPARISON.md) for historical results.
+
+```bash
+python -m pip install -r benchmarks/ui_compare/requirements.txt
+python -m benchmarks.ui_compare.compare --repeat 1
+```
 
 ## Running Benchmarks
 
@@ -58,10 +64,9 @@ python -m benchmarks.bench_upload_progress --repeat 5
 
 ## Understanding Results
 
-Upload progress reports the number of file paths visited while iterating group lists,
-the output callback count and median processing time in milliseconds. Compare the
-500-file and 1,000-file visit counts to see how work grows. Compare timings on the
-same machine. They exclude setup, Tk rendering, network transfers and output writes.
+Upload progress reports file count, group count and median processing time in
+milliseconds. Compare timings on the same machine. The timing excludes
+setup, rendering, network transfers and output writes.
 
 The file and image benchmarks report throughput.
 ```

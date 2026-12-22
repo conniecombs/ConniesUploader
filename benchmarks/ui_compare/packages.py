@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 from statistics import median
 
-from PIL import Image
+from PySide6.QtGui import QColor, QImage
 
 from scripts.maintenance.package_app import EXCLUDED
 
@@ -74,7 +74,10 @@ def launch(binary, out):
     try:
         with tempfile.TemporaryDirectory(dir=out) as directory:
             profile = Path(directory)
-            Image.new("RGB", (32, 32), "navy").save(profile / "sample.png")
+            sample = QImage(32, 32, QImage.Format_RGB32)
+            sample.fill(QColor("navy"))
+            if not sample.save(str(profile / "sample.png")):
+                raise RuntimeError("Could not create the sample PNG for the upload probe")
             env = os.environ.copy()
             for key in ("HOME", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "TMPDIR", "TEMP", "TMP"):
                 env[key] = directory

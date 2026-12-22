@@ -44,7 +44,8 @@ app artwork and readme for local archives.
 | `logo.icns` | macOS application icon. |
 | `README.txt` | Instructions copied into local bundles. |
 
-After editing the SVG, run `python scripts/maintenance/render_icons.py`
+Qt renders the PNG images for all three formats. After editing the SVG,
+run `python scripts/maintenance/render_icons.py`
 from the repository root with the project environment active. Include
 the regenerated PNG, ICO and ICNS files with artwork changes.
 

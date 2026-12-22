@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Exercise the Qt startup path in a fresh interpreter without any Tk dependencies."""
+"""Exercise the Qt startup path in a fresh interpreter without retired dependencies."""
 
 import os
 from pathlib import Path
@@ -37,6 +37,7 @@ def test_qt_can_open_without_tk(tmp_path, blocked_log):
 
 if __name__ == "__main__":
     for module in (
+        "PIL",
         "tkinter",
         "_tkinter",
         "customtkinter",
@@ -48,14 +49,16 @@ if __name__ == "__main__":
     ):
         sys.modules[module] = None
 
-    from PIL import Image
     from PySide6.QtCore import QTimer
+    from PySide6.QtGui import QColor, QImage
     from PySide6.QtWidgets import QApplication
 
     import main
     from modules.ui_qt import app
 
-    Image.new("RGB", (40, 40), "green").save("first image.png")
+    image = QImage(40, 40, QImage.Format_RGB32)
+    image.fill(QColor("green"))
+    assert image.save("first image.png")
     opened = []
     create_window = app.MainWindow
 

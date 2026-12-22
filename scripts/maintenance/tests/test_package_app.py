@@ -133,7 +133,14 @@ class PackageTests(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, "Missing"):
                         package.verify_package(archive)
                     archive.toc.add(name)
-                for name in ("tkinter.ttk", "modules.ui.main_window", "pystray", "customtkinter"):
+                for name in (
+                    "tkinter.ttk",
+                    "modules.ui.main_window",
+                    "pystray",
+                    "customtkinter",
+                    "PIL",
+                    "PIL.Image",
+                ):
                     modules.add(name)
                     with self.assertRaisesRegex(RuntimeError, "legacy UI"):
                         package.verify_package(archive)
@@ -146,6 +153,9 @@ class PackageTests(unittest.TestCase):
                     "Tk.framework/Versions/8.6/Tk",
                     "tcl86t.dll",
                     "libtk9.0.so",
+                    "PIL/_imaging.cp311-win_amd64.pyd",
+                    "pillow.libs/libjpeg.so",
+                    "pillow-13.0.0.dist-info/METADATA",
                 ):
                     archive.toc.add(name)
                     with self.assertRaisesRegex(RuntimeError, "legacy UI"):

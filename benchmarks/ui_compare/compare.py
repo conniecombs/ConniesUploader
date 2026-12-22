@@ -8,11 +8,11 @@ import os
 import subprocess
 import sys
 import tempfile
-from io import BytesIO
 from pathlib import Path
 from time import perf_counter, sleep
 
-from PIL import Image
+from PySide6.QtCore import QBuffer, QIODevice
+from PySide6.QtGui import QColor, QImage
 
 CASES = ("25x1", "250x1", "1000x1", "1000x20")
 PROBE_INTERVAL = 0.005
@@ -26,9 +26,12 @@ def workload(count, group_count):
         title = f"Album {i // (count // group_count) + 1}"
         path = f"{title}/image-{i:04}.png"
         groups.setdefault(title, []).append(path)
-        with BytesIO() as buf:
-            Image.new("RGB", (40, 40), (i % 256, (i * 97) % 256, i // 256)).save(buf, "PNG")
-            previews[path] = buf.getvalue()
+        image = QImage(40, 40, QImage.Format_RGB32)
+        image.fill(QColor(i % 256, (i * 97) % 256, i // 256))
+        buffer = QBuffer()
+        if not buffer.open(QIODevice.WriteOnly) or not image.save(buffer, "PNG"):
+            raise RuntimeError(f"Could not encode preview for {path}")
+        previews[path] = bytes(buffer.data())
     return groups, previews
 
 

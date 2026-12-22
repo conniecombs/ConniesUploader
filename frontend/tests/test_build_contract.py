@@ -149,7 +149,7 @@ def test_installed_ui_is_qt_only():
     requirements = (ROOT / "frontend/requirements.txt").read_text(encoding="utf-8").lower()
     assert "pyside6-essentials==" in requirements
     assert "pytest-qt==" in requirements
-    for obsolete in ("customtkinter", "tkinterdnd2", "pyperclip", "pystray"):
+    for obsolete in ("customtkinter", "tkinterdnd2", "pyperclip", "pystray", "pillow"):
         assert obsolete not in requirements
     assert not (ROOT / "packaging/pyinstaller_hooks/hook-customtkinter.py").exists()
 
