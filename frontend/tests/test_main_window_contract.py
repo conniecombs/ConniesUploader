@@ -356,6 +356,7 @@ def test_gather_settings_preserves_qt_preferences_without_forwarding_unknown_key
         "qt_window": "12345678",
         "qt_sidebar_width": 378,
         "qt_close_to_tray": True,
+        "qt_anonymous_hosts": ["imgur.com"],
     }
     app.settings = {**desktop, "appearance_mode": "Light", "qt_token": "private"}
     gathered = UploaderApp._gather_settings(app)

@@ -218,6 +218,29 @@ def test_progress_delegate_paints_horizontal_row_bar(view):
     assert (42, True) in bars
 
 
+def test_large_batch_progress_updates_only_changed_rows(qtbot):
+    view = QueueView()
+    qtbot.addWidget(view)
+    paths = [f"image-{i}.png" for i in range(1000)]
+    view.add_group("Album", paths, {})
+    view.start()
+    model = view.model()
+    updates = []
+
+    def record(first, last, roles):
+        if first.parent().isValid():
+            updates.append((first.row(), last.row()))
+
+    model.dataChanged.connect(record)
+    view.apply_events(
+        [("prog", paths[600], 0.1), ("prog", paths[601], 0.6), ("prog", paths[600], 0.4)]
+    )
+    assert updates == [(600, 601)]
+    progress = model.index(600, 1, model.index(0, 0))
+    assert progress.data(Qt.AccessibleTextRole) == "40%"
+    assert model.index(0, 1).data(Qt.AccessibleTextRole) == "0%"
+
+
 @pytest.mark.parametrize(
     "payload, fraction",
     [

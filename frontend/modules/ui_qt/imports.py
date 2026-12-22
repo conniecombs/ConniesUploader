@@ -6,13 +6,14 @@
 import os
 from threading import Event
 
-from PySide6.QtCore import QBuffer, QIODevice, QObject, QThreadPool, Qt, Signal
-from PySide6.QtGui import QImageReader
+from PySide6.QtCore import QObject, QThreadPool, Qt, Signal
+from PySide6.QtGui import QImage, QImageReader
 
 from modules import config, queue_inputs
 
 
-def preview(path):
+def preview(path) -> QImage | None:
+    """Pass the scaled image directly to the GUI thread without re-encoding it."""
     reader = QImageReader(path)
     reader.setAutoTransform(True)
     size = reader.size()
@@ -21,11 +22,7 @@ def preview(path):
     size.scale(*config.UI_THUMB_SIZE, Qt.KeepAspectRatio)
     reader.setScaledSize(size)
     image = reader.read()
-    buf = QBuffer()
-    buf.open(QIODevice.WriteOnly)
-    if not image.isNull() and image.save(buf, "PNG"):
-        return bytes(buf.data())
-    return None
+    return None if image.isNull() else image
 
 
 class Importer(QObject):

@@ -2,9 +2,10 @@
 
 **Status — staged migration in progress.** The [opt-in Qt upload window](../guides/QT_PREVIEW.md)
 uses the shared upload queue, input checks, host configuration, templates,
-gallery resolution and output recovery. The second implementation stage
-adds the secondary windows described in Phase 3. Tk remains the default.
-Full parity, beta and retirement of Tk are future decisions.
+gallery resolution and output recovery. Stage 3 added desktop controls,
+validation and reports. [Stage 4](../benchmarks/QT_STAGE_4.md) exercises
+the production Qt window and its packaged uploader in local beta testing.
+Tk remains the default. A default change and release require separate decisions.
 
 See the [queue prototype results and decision](../benchmarks/UI_COMPARISON.md)
 for the local comparison with the revised Tk queue on `WorkingBranch`.
@@ -114,7 +115,7 @@ frontend/modules/
     windows/ template_editor.py, gallery_manager.py, viper_tools.py,
              posting_history.py, scheduled_posts.py, credentials.py,
              diagnostics.py
-  ui_tk/           the current UI, moved here unchanged, deleted in phase 5
+  ui_tk/           proposed location for Tk until the removal decision in phase 6
 ```
 
 Rule enforced by a test from phase 1 onward: nothing outside `ui_tk/` imports
@@ -226,20 +227,28 @@ workflows before changing the default.
 **Exit:** the whole parity checklist passes; no feature reachable only from
 the Tk UI.
 
-### Phase 4 — Beta
+### Phase 4 — Local beta readiness
 
-1. Qt becomes the default; `--ui tk` remains as a fallback.
-2. Packaging: PySide6 in `package_app.py` and the release workflow, unused Qt
-   modules excluded, Linux runtime libraries documented, checksums as today.
-3. Publish a prerelease after packaged smoke checks pass. Collect reports and
-   fix parity gaps.
-4. Screenshots and user docs regenerated.
+1. Keep Tk as the default. Exercise Qt with `--ui qt` and use
+   `package_app.py --with-qt` for local builds. Leave release builds unchanged.
+2. Exercise checks, uploads, cancellation and engine restart against all six
+   loopback hosts. Verify the embedded uploader and saved output in frozen probes.
+3. Record desktop and package results against section 7, including platform
+   gaps and any regressions. See the [Stage 4 results](../benchmarks/QT_STAGE_4.md).
+4. Resolve issues before proposing a default change, release packaging,
+   distribution review, screenshots or a public prerelease. Retain `--ui tk`
+   as a fallback during any future default change.
 
 **Exit.** Complete the parity checklist on all three platforms, resolve
 known parity or data-loss issues, and confirm the package size and startup
 time stay within the Phase 0 limits.
 
-### Phase 5 — Remove Tk
+### Phase 5 — Evaluate switching the default
+
+Only after the parity and packaging checks pass, review changing the default
+with Tk available as a fallback. Observe the beta before deciding on removal.
+
+### Phase 6 — Remove Tk
 
 Delete `modules/ui_tk/`, the tkinter test stub and Tk-only tests, the
 `tkinterdnd2` path fix in `main.py`, the PyInstaller hook and `--collect-all`
@@ -322,9 +331,8 @@ macOS and Linux before phase 4 ends.
    availability for each supported platform. Review any proposed increase
    separately.
 
-## 10. First steps
+## 10. Remaining checks
 
-1. Capture the Tk baseline and run the Phase 0 prototype.
-2. Record the measurements and decide whether to proceed.
-3. If approved, write the Phase 1 plan around the smallest independently
-   useful changes.
+Use the [Stage 4 checklist](../benchmarks/QT_STAGE_4.md) to continue native
+desktop, macOS and package verification. Keep permission to publish and the
+choice of default UI separate from local testing.

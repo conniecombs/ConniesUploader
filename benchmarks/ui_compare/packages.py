@@ -59,7 +59,8 @@ def build(out, name, ui, layout, sidecar):
     if os.name == "nt":
         args.extend(["--icon", ROOT / "packaging/logo.ico"])
     if ui == "tk":
-        args.extend(["--exclude-module", "PySide6", "--exclude-module", "shiboken6"])
+        for module in ("modules.ui_qt", "PySide6", "shiboken6"):
+            args.extend(["--exclude-module", module])
     # Like the release script, run in frontend so collect_submodules can see
     # modules.plugins before PyInstaller applies the analysis search paths.
     subprocess.run(

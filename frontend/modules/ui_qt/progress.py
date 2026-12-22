@@ -32,7 +32,7 @@ class RunProgress:
     notes: list[str] = field(default_factory=list)
     links: list[str] = field(default_factory=list)
     elapsed: float | None = None
-    copied: bool = False
+    copied: bool | None = None
 
     def observe(self, rows, owners):
         for kind, path, value in rows:
@@ -70,6 +70,8 @@ class RunProgress:
             f"{len(files)} output or report file(s)  ·  {len(self.links)} links file(s)"
             + ("  ·  Copied to clipboard" if self.copied else ""),
         ]
+        if self.copied is False:
+            lines.append("Could not copy to the clipboard. Try Copy output again.")
         lines.extend(self.notes)
         for save in unsaved:
             if save.run_files is files:

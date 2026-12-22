@@ -46,6 +46,7 @@ class UploadSession(QObject):
         self.run = None
         self.files = []
         self.texts = []
+        self._batch_text = {}
         self.unsaved = []
         self.galleries = {}
         self.running = {}
@@ -122,6 +123,9 @@ class UploadSession(QObject):
         self.directory = str(directory)
         self.files = []
         self.texts = []
+        # Capture the order at Start. Concurrent hosts may finish the last
+        # batch first, but Copy and Schedule must follow the displayed queue.
+        self._batch_text = dict.fromkeys(jobs, "")
         self.galleries = {}
         self.running = {id(group): group for group in jobs}
         self.owners = {p: group for group, files in jobs.items() for p in files}
@@ -192,10 +196,18 @@ class UploadSession(QObject):
             progress = group.batch.progress
             if progress.ready and not progress.unsuccessful:
                 self._output(group)
+        self._collect_texts()
         self.changed.emit()
+
+    def _collect_texts(self):
+        texts = [text for text in self._batch_text.values() if text]
+        if texts != self.texts:
+            self.texts = texts
+            self.run.copied = None
 
     def _output(self, group):
         progress = group.batch.progress
+        current = group in self._batch_text
         now = datetime.now()
         links = ""
         rendered_ok = False
@@ -228,12 +240,15 @@ class UploadSession(QObject):
                 # Keep usable links available even if a custom template is invalid.
                 text = "\n".join(group.batch[p].result[0] for p in ordered_group_files(group))
                 self.activity.emit(f"{group.title} could not use the template. Using raw links.")
-            self.texts.append(text)
+            if current:
+                self._batch_text[group] = text
 
         title = file_handler.sanitize_filename(group.title) or "Batch"
         save = OutputSave(
             group,
-            self.files,
+            # Rechecking an earlier batch still saves its output on disk.
+            # Keep that file out of the latest run's results and scheduled text.
+            self.files if current else [],
             group.output_directory,
             self.history_dir,
             f"{title}_{now:%Y%m%d_%H%M}",
@@ -254,7 +269,10 @@ class UploadSession(QObject):
         def saved(record):
             record.run_files.append(record.path)
             kind = "failure report" if record.report else "output"
-            self.activity.emit(f"Saved {kind} · {os.path.basename(record.path)}")
+            if record.run_files is self.files:
+                self.activity.emit(f"Saved {kind} · {os.path.basename(record.path)}")
+            else:
+                self.activity.emit(f"Saved {kind} from an earlier upload · {record.path}")
 
         try:
             linked = save.write_remaining(write_new_text_file, saved)
@@ -273,6 +291,7 @@ class UploadSession(QObject):
         self.changed.emit()
 
     def _complete(self):
+        self._collect_texts()
         generation = self.inbox.generation
         galleries = list(self.galleries.values())
         self.galleries.clear()
@@ -367,6 +386,7 @@ class UploadSession(QObject):
         self.phase = ""
         self.files = []
         self.texts = []
+        self._batch_text.clear()
         self.view.set_busy(False)
         self.view.clear_queue()
         self.changed.emit()

@@ -103,6 +103,45 @@ def _drain(q):
     return items
 
 
+def test_ui_waits_for_transport_error_but_recovers_if_detail_is_missing(monkeypatch):
+    """Go's Failed and error frames may land on separate UI ticks."""
+    monkeypatch.setattr(upload_manager.SidecarBridge, "get", staticmethod(RecordingBridge))
+    progress = queue.Queue()
+    um = upload_manager.UploadManager(progress, queue.Queue(), threading.Event())
+    um._ui_generation = 7
+    paths = ["first.jpg", "second.jpg", "third.jpg"]
+    um._register_job("job", paths)
+    um.active_files.update(paths)
+    for path in paths:
+        um._handle_event({"type": "status", "id": "job", "file": path, "status": "Failed"})
+    assert progress.empty(), "A generic failure would prematurely finalize the output report"
+    for path in reversed(paths[:2]):
+        um._handle_event({"type": "error", "id": "job", "file": path, "msg": f"bad {path}"})
+    um._handle_event({"type": "batch_complete", "id": "job"})
+    assert _drain(progress) == [
+        ("status", "second.jpg", "error: bad second.jpg", 7),
+        ("status", "first.jpg", "error: bad first.jpg", 7),
+        ("status", "third.jpg", "error: no result received from sidecar", 7),
+    ]
+    assert not um.active_files
+
+
+def test_ui_crash_between_failure_and_detail_ends_the_row(monkeypatch):
+    monkeypatch.setattr(upload_manager.SidecarBridge, "get", staticmethod(RecordingBridge))
+    progress = queue.Queue()
+    um = upload_manager.UploadManager(progress, queue.Queue(), threading.Event())
+    um._ui_generation = 7
+    um._register_job("job", ["photo.jpg"])
+    um._job_generation["job"] = 3
+    um.active_files.add("photo.jpg")
+    um._handle_event({"type": "status", "id": "job", "file": "photo.jpg", "status": "Failed"})
+    um._handle_event({"type": upload_manager.SIDECAR_CRASHED_EVENT, "generation": 3})
+    assert _drain(progress) == [
+        ("status", "photo.jpg", f"error: {upload_manager.PROCESS_RESTARTED_MSG}", 7)
+    ]
+    assert not um.active_files
+
+
 def test_start_after_clear_list_dispatches_the_new_batch_and_never_the_cleared_one(monkeypatch):
     um, uploads, _progress, new_batch, plugin = _clear_list_during_prepare(
         monkeypatch, ["/old/a1.jpg", "/old/b1.jpg"], ["/new/n1.jpg"]

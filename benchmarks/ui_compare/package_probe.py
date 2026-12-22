@@ -4,9 +4,7 @@
 """Private frozen entry point for packages.py. No user files, settings or services."""
 
 import os
-import queue
 import sys
-import threading
 import time
 import traceback
 from pathlib import Path
@@ -37,28 +35,81 @@ def tk_window():
     return window.upload_manager, window.destroy
 
 
-def qt_window():
+def check_sidecar(manager):
+    child = manager.bridge.proc
+    if not child or Path(child.args[0]).resolve().parent != Path(sys._MEIPASS).resolve():
+        raise RuntimeError("Expected the bundled sidecar")
+
+
+def qt_smoke():
+    """Use the production queue, preflight, upload session and output writer."""
     from PySide6.QtCore import Qt
     from PySide6.QtWidgets import QApplication
 
-    from benchmarks.ui_compare.qt_demo import DemoWindow
-    from modules.upload_manager import UploadManager
+    from modules import config
+    from modules.ui_qt.window import MainWindow
+    from ui_choice import select_ui
 
     app = QApplication([])
-    window = DemoWindow()
+    window = MainWindow(credentials={})
     window.setAttribute(Qt.WidgetAttribute.WA_DontShowOnScreen)
-    window.show()
-    manager = UploadManager(queue.Queue(), queue.Queue(), threading.Event())
-    app.processEvents()
 
-    def close():
+    def wait_for_idle():
+        deadline = time.monotonic() + 25
+        while window.imports.busy or window.uploads.busy:
+            if time.monotonic() >= deadline:
+                raise TimeoutError(window.activity.toPlainText())
+            app.processEvents()
+            time.sleep(0.005)
+
+    try:
+        window.show()
+        window.auto_copy.setChecked(False)
+        window.host.service.setCurrentIndex(window.host.service.findData(config.PIXHOST_SERVICE_ID))
+        window.host.auto_gallery.setChecked(False)
+        if window.host.plugin.id != config.PIXHOST_SERVICE_ID:
+            raise RuntimeError("Missing packaged Pixhost plugin")
+        window.uploads.check_engine(window.host.configuration())
+        check_sidecar(window.uploads.manager)
+        app.processEvents()
+        Path("ready").write_text(str(time.monotonic_ns()), encoding="ascii")
+
+        # Exercise the folder argument used by Explorer, including spaces.
+        folder = Path.cwd() / "Sample folder"
+        folder.mkdir()
+        Path("sample.png").rename(folder / "sample.png")
+        ui, paths = select_ui(["--ui", "qt", "--", str(folder)])
+        if ui != "qt" or paths != [str(folder)]:
+            raise RuntimeError("Incorrect Qt folder arguments")
+        window.import_paths(paths)
+        wait_for_idle()
+        if len(window.view.paths()) != 1 or not window.check_button.isEnabled():
+            raise RuntimeError(window.feedback.imports.toPlainText())
+        window.check_button.click()
+        if window.uploads.run or window.uploads.busy or not window.upload.isEnabled():
+            raise RuntimeError("Preflight must leave the image ready to upload")
+        window.upload.click()
+        wait_for_idle()
+        session = window.uploads
+        if session.unsaved or len(session.files) != 1 or not session.texts:
+            raise RuntimeError(window.activity.toPlainText())
+        saved = Path(session.files[0])
+        history = Path(session.history_dir) / saved.name
+        (path,) = window.view.paths()
+        viewer = window.view.groups[0].batch[path].result[0]
+        if (
+            viewer not in saved.read_text(encoding="utf-8")
+            or history.read_bytes() != saved.read_bytes()
+        ):
+            raise RuntimeError("Missing viewer link or inconsistent output history")
+        Path("viewer.txt").write_text(viewer, encoding="utf-8")
+    finally:
+        window.shutdown()
         window.close()
         app.quit()
 
-    return manager, close
 
-
-def smoke(manager):
+def tk_smoke(manager):
     from modules import config
     from modules.ui.Main_Window.runtime import write_new_text_file
 
@@ -68,9 +119,7 @@ def smoke(manager):
         cover_files = []
 
     group = Group()
-    child = manager.bridge.proc
-    if not child or Path(child.args[0]).resolve().parent != Path(sys._MEIPASS).resolve():
-        raise RuntimeError("Expected the bundled sidecar")
+    check_sidecar(manager)
     manager.start_batch({group: group.files}, {"service": config.PIXHOST_SERVICE_ID}, {})
     deadline = time.monotonic() + 20
     statuses = []
@@ -93,10 +142,12 @@ def run():
 
     port = int(os.environ["PROBE_PORT"])
     config.PIXHOST_API_BASE_URL = f"http://127.0.0.1:{port}"
-    manager, close = {"tk": tk_window, "qt": qt_window}[os.environ["PROBE_UI"]]()
+    if os.environ["PROBE_UI"] == "qt":
+        return qt_smoke()
+    manager, close = tk_window()
     try:
         Path("ready").write_text(str(time.monotonic_ns()), encoding="ascii")
-        smoke(manager)
+        tk_smoke(manager)
     finally:
         manager.shutdown()
         manager.bridge.shutdown()

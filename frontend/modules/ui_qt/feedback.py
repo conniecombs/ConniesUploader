@@ -73,6 +73,7 @@ class Feedback(QTabWidget):
 
     def reset(self):
         self.invalid = []
+        self.invalid_titles = []
         self.fixes.clear()
         self._show_fixes()
         self.imports.setPlainText("Add files or folders to review import checks.")
@@ -87,9 +88,11 @@ class Feedback(QTabWidget):
     def upload_report(self, checks, *, show=False):
         w = self.window
         self.invalid = list(checks.invalid)
+        self.invalid_titles = list(checks.invalid_titles)
         self.fixes.clear()
         for key, name, action in (
             ("files", "Select invalid files", self.select_invalid),
+            ("rename", "Rename invalid batch…", self.rename_invalid),
             ("credentials", "Host credentials…", w._credentials),
             ("folder", "Choose output folder…", w._choose_output),
             ("history", "Open history location", w._open_history),
@@ -106,6 +109,22 @@ class Feedback(QTabWidget):
 
     def _show_fixes(self):
         self.fix_button.setVisible(self.currentWidget() == self.checks and not self.fixes.isEmpty())
+
+    def rename_invalid(self):
+        view = self.window.view
+        if view.queue.busy:
+            return
+        for group, title in self.invalid_titles:
+            row = view.queue.positions.get(id(group))
+            if row is not None and group.pending and group.title == title:
+                index = view.queue.index(row, 0)
+                view.selectionModel().setCurrentIndex(
+                    index, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows
+                )
+                view.setFocus(Qt.OtherFocusReason)
+                view.commands.rename()
+                return
+        self.window.note("The affected batches have changed. Run Check upload again.")
 
     def select_invalid(self):
         # Re-resolve rows after queue edits. Only select, never delete on a stale check.

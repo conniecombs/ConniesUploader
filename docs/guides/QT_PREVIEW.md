@@ -1,7 +1,8 @@
 # Using the optional Qt upload window
 
-Tk is the default. The second migration stage adds the secondary windows
-to the optional Qt uploader. Both interfaces share settings, templates,
+Tk is the default. The optional Qt uploader is undergoing
+[Stage 4 compatibility checks](../benchmarks/QT_STAGE_4.md).
+Both interfaces share settings, templates,
 credentials, saved galleries, forum targets, history and scheduled posts.
 **Uploads, gallery changes and forum posts affect real services.**
 For an offline simulation, use
@@ -45,23 +46,29 @@ require `libxcb-cursor0`. The supported desktop matrix remains under review.
    Tk. Anonymous Imgur uploads still require a client ID.
 2. Choose the folder grouping mode, then add or drop files and folders.
    Scanning runs in the background. Start and Retry stay disabled through
-   import. **Stop** keeps rows already added. **Clear list** also removes
-   them and rejects any late results from that run.
+   import. **Stop** keeps rows already added. During active work, **Clear
+   list** asks before stopping work and removing all batches. Once cleared,
+   the queue ignores late results from that run.
 3. Shift-select or Ctrl-select rows. Drag pending files within a batch
-   or between pending batches. Use **Mark cover** and **Unmark** to edit
-   automatic selections. The output lists covers first.
+   or between pending batches. Click an image's checkbox or press **Space**
+   to change its cover status. Use **Mark cover** and **Unmark** for a
+   selection. The output lists covers first. Removing whole batches by
+   their headings requires confirmation and leaves the source files intact.
 4. Select a template, check the output directory and choose **Start upload**.
    A failed batch produces a report. To retry unsuccessful files, select
    their original host and use **Retry failed**. Files already uploaded
    successfully keep their links.
-5. **Copy output** copies the latest run's successful text. **Open** shows
-   the output directory. If saving fails, **Save output again** resumes
+5. **Copy output** copies successful batches from the latest run in queue
+   order. If automatic copying fails, use **Copy output** again. **Open**
+   shows the output directory. If saving fails, **Save output again** resumes
    incomplete writes without repeating the upload. Choose another folder
    if the original output could not be written. Keep the window open until
    outstanding saves finish.
-6. **Save preferences** explicitly writes shared settings and Qt folder
-   choices. Avoid saving conflicting settings from two running instances.
-   Close to tray is opt-in and appears disabled when unavailable.
+6. **Save preferences** writes shared settings and Qt folder choices.
+   Qt also remembers **Upload without signing in** separately for each
+   supported host. Avoid saving conflicting settings from two instances.
+   Close to tray is opt-in and appears disabled when unavailable. The tray's
+   **Scheduled posts** command opens the queue without starting the scheduler.
 
 ## Templates and batch options
 
@@ -136,14 +143,18 @@ credentials, gallery identifiers and post bodies.
 
 ## Desktop and queue controls
 
-The Stage 3 checkpoint adds **Check upload** to validate the queue and
+Use **Check upload** to validate the queue and
 local engine without sending files. Review **Import checks**, **Upload
 checks** and **Results** below the queue. **Fix** can select invalid rows
-for review. Use **View** to reopen hidden reports or reset the layout.
+for review or open the editor for an invalid automatic IMX gallery name.
+Press **F2** on a pending batch or one of its images to rename it. This
+changes the local title and leaves existing gallery assignments intact.
+Use **View** to reopen hidden reports or reset the layout.
 Progress estimates and results refer to the current run, including retries.
 
 Right-click rows for sorting, reordering and retry actions. Use **C** to
-toggle covers and **Ctrl+Up/Down** to move a pending selection. Choose
+toggle covers and **Ctrl+Up/Down** to move a pending selection. **Alt+M**
+focuses the default output template. Choose
 **View → Appearance** for system, light or dark mode. **Save preferences**
 also saves window placement, sidebar width and the close-to-tray choice.
 

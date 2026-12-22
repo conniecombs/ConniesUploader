@@ -295,7 +295,16 @@ class SidecarBridge:
             return
         if reader is not None:
             reader.join(self.exit_report_grace_seconds)
-        self._process_exited(generation)
+        try:
+            self._process_exited(generation)
+        finally:
+            # A crash bypasses _terminate_process. Clean up the pipe only
+            # after reporting the exit. self.proc may already be a replacement.
+            if proc.stdin is not None and not proc.stdin.closed:
+                try:
+                    proc.stdin.close()
+                except OSError:
+                    pass  # flushing a broken pipe
 
     def _process_exited(self, generation: int) -> None:
         """Tell listeners a process died, then restart it.

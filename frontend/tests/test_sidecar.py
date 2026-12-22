@@ -9,11 +9,8 @@ import os
 import queue
 import threading
 import time
-from unittest.mock import Mock, patch, MagicMock
+from unittest.mock import Mock, patch
 from pathlib import Path
-
-# Add parent directory to path for imports
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
 from modules.sidecar import SidecarBridge
 
@@ -86,15 +83,19 @@ class TestSidecarBinaryLocation:
         with patch("os.name", "posix"):
             assert SidecarBridge._binary_names() == ["uploader"]
 
-    def test_base_directory_development_mode(self):
-        """Test base directory calculation in development mode"""
-        # In development mode, should go up from modules/ to project root
-        modules_dir = os.path.dirname(os.path.abspath(__file__))
-        expected_base = os.path.abspath(os.path.join(modules_dir, "..", ".."))
+    def test_base_directory_development_mode(self, tmp_path, monkeypatch):
+        """Prefer the repository's sidecar over an executable in the working directory."""
+        from modules import sidecar
 
-        # Verify logic
-        base_dir = os.path.abspath(os.path.join(modules_dir, "..", ".."))
-        assert os.path.exists(base_dir)
+        source = tmp_path / "frontend" / "modules" / "sidecar.py"
+        source.parent.mkdir(parents=True)
+        monkeypatch.setattr(sidecar, "__file__", str(source))
+        monkeypatch.chdir(source.parent)
+        name = SidecarBridge._binary_names()[0]
+        for directory in (tmp_path, source.parent):
+            (directory / name).touch(mode=0o755)
+        bridge = SidecarBridge.__new__(SidecarBridge)
+        assert bridge._resolve_executable() == tmp_path / name
 
     @patch("sys.frozen", True, create=True)
     @patch("sys._MEIPASS", "/tmp/pyinstaller_bundle", create=True)
@@ -529,7 +530,7 @@ def _listening_bridge(lines):
     bridge._exited_generations = set()
     bridge.crashes = []
     bridge._handle_crash = lambda *args: bridge.crashes.append(True)
-    proc = SimpleNamespace(stdout=StringIO("".join(lines)), poll=lambda: 1)
+    proc = SimpleNamespace(stdin=None, stdout=StringIO("".join(lines)), poll=lambda: 1)
     events = queue.Queue()
     bridge.add_listener(events)
     return bridge, proc, events
@@ -742,6 +743,7 @@ class _ExitedProcessWithOpenOutput:
     def __init__(self):
         self.release_output = threading.Event()
         self.stdout = self
+        self.stdin = None
         self.closed = False
 
     def close(self):
@@ -779,6 +781,19 @@ def test_an_exited_process_is_reported_even_when_its_output_never_closes():
     # The reader's late end-of-file does not report the same process again.
     assert proc.closed
     assert _drain(events) == []
+    assert bridge.crashes == [True]
+
+
+@pytest.mark.unit
+def test_exit_watcher_closes_only_the_exited_process_input():
+    bridge, proc, _ = _listening_bridge([])
+    proc.wait = lambda: 1
+    proc.stdin = Mock(closed=False)
+    proc.stdin.close.side_effect = BrokenPipeError()
+    bridge.proc = Mock()
+    bridge._watch_process(proc, 2)
+    proc.stdin.close.assert_called_once_with()
+    bridge.proc.stdin.close.assert_not_called()
     assert bridge.crashes == [True]
 
 

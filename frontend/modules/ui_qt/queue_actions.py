@@ -69,6 +69,7 @@ class QueueActions(QObject):
         for direction, _, shortcut in _MOVES:
             QShortcut(shortcut, view, partial(self.move, direction), context=Qt.WidgetShortcut)
         QShortcut("C", view, self.toggle_covers, context=Qt.WidgetShortcut)
+        QShortcut("F2", view, self.rename, context=Qt.WidgetShortcut)
         QShortcut("Backspace", view, self.remove, context=Qt.WidgetShortcut)
 
     def _groups(self, paths):
@@ -102,6 +103,16 @@ class QueueActions(QObject):
         paths = self.view.selected_paths()
         if paths and not self.model.busy:
             self.view.set_covers(not self._covers(paths))
+
+    def rename(self):
+        groups = self.view.affected_groups()
+        if self.model.busy or len(groups) != 1 or not groups[0].pending:
+            return
+        index = self.model.index(self.model.positions[id(groups[0])], 0)
+        # Keep the original selection. A subsequent Delete must not remove
+        # the entire batch when the user started from an image.
+        self.view.scrollTo(index)
+        self.view.edit(index)
 
     def remove(self):
         if not self.model.busy and self.view.selectionModel().hasSelection():
@@ -193,7 +204,10 @@ class QueueActions(QObject):
 
         if self._connected(self.view.options_requested):
             menu.addAction("Batch options…", self.view.options_requested.emit).setEnabled(editable)
-            menu.addSeparator()
+        menu.addAction("Rename batch\tF2", self.rename).setEnabled(
+            pending and len(self.view.affected_groups()) == 1
+        )
+        menu.addSeparator()
         for direction, label, keys in _MOVES:
             menu.addAction(f"{label}\t{keys}", partial(self.move, direction)).setEnabled(pending)
         menu.addSeparator()

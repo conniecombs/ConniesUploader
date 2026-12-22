@@ -107,7 +107,12 @@ class HostSettings(QWidget):
         self.auto_gallery = QCheckBox("One gallery per folder")
         self.auto_gallery.setChecked(settings.get("auto_gallery") is True)
         self.anonymous = QCheckBox("Upload without signing in")
-        self._anonymous_hosts = set()
+        saved_hosts = self._saved.pop("qt_anonymous_hosts", None)
+        self._anonymous_hosts = {
+            host
+            for host in _OPTIONAL_LOGIN
+            if isinstance(saved_hosts, list) and host in saved_hosts
+        }
         self._pages = QStackedWidget()
 
         form = QFormLayout(self)
@@ -319,8 +324,11 @@ class HostSettings(QWidget):
         return self._snapshot(dispatch=True)[0]
 
     def preferences(self) -> dict:
-        """Retain manual gallery fields when temporarily using automatic galleries."""
-        return self._snapshot(dispatch=False)[0]
+        """Keep per-host choices while another host hides their controls."""
+        cfg = self._snapshot(dispatch=False)[0]
+        cfg["auto_gallery"] = self.auto_gallery.isChecked()
+        cfg["qt_anonymous_hosts"] = sorted(self._anonymous_hosts)
+        return cfg
 
     def upload_credentials(self, creds: dict) -> dict:
         """Pass only the selected host's credentials to upload workers."""

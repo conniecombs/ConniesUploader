@@ -18,6 +18,19 @@ def image(tmp_path, name):
     return str(path)
 
 
+def test_preview_worker_returns_a_scaled_image_for_the_gui(tmp_path):
+    from PySide6.QtGui import QImage
+    from modules import config
+    from modules.ui_qt.imports import preview
+
+    thumb = preview(image(tmp_path, "test.png"))
+    assert isinstance(thumb, QImage) and not thumb.isNull()
+    assert thumb.width() <= config.UI_THUMB_SIZE[0]
+    assert thumb.height() <= config.UI_THUMB_SIZE[1]
+    assert thumb.pixelColor(0, 0).name() == "#008080"
+    assert preview(str(tmp_path / "missing.png")) is None
+
+
 def test_import_deduplication_order_previews_and_preferences(window, tmp_path, qtbot):
     paths = [
         image(tmp_path, "outer/file2.png"),

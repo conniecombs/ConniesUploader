@@ -25,15 +25,35 @@ def command():
 
 
 def installed_command(registry):
+    """Return None when absent, or an empty string for an interrupted removal."""
     try:
-        key = registry.OpenKey(registry.HKEY_CURRENT_USER, _KEY)
+        handle = registry.OpenKey(registry.HKEY_CURRENT_USER, _KEY)
     except FileNotFoundError:
         return None
-    with key:
-        if registry.QueryValueEx(key, "")[0] != _LABEL:
+    with handle as key:
+        # DeleteKey also discards every value under a key. Check both keys
+        # before removing either, including after the confirmation dialog.
+        children, values, _ = registry.QueryInfoKey(key)
+        if (
+            children > 1
+            or values != 2
+            or registry.QueryValueEx(key, "") != (_LABEL, registry.REG_SZ)
+            or registry.QueryValueEx(key, "MultiSelectModel") != ("Single", registry.REG_SZ)
+        ):
             raise OSError("An unrelated Explorer action uses this key.")
+        if not children:
+            return ""
         with registry.OpenKey(key, "command") as subkey:
-            return registry.QueryValueEx(subkey, "")[0]
+            if registry.QueryInfoKey(subkey)[:2] != (0, 1):
+                raise OSError("The Explorer command has additional data.")
+            value, kind = registry.QueryValueEx(subkey, "")
+            if (
+                kind != registry.REG_SZ
+                or not isinstance(value, str)
+                or not value.endswith(' --ui qt -- "%1"')
+            ):
+                raise OSError("The Explorer command is not a Qt folder shortcut.")
+            return value
 
 
 def install(registry):
@@ -55,9 +75,10 @@ def install(registry):
 
 
 def remove(registry, expected):
-    if not expected or installed_command(registry) != expected:
+    if expected is None or installed_command(registry) != expected:
         raise OSError("The Explorer action changed.")
-    registry.DeleteKey(registry.HKEY_CURRENT_USER, _KEY + r"\command")
+    if expected:
+        registry.DeleteKey(registry.HKEY_CURRENT_USER, _KEY + r"\command")
     registry.DeleteKey(registry.HKEY_CURRENT_USER, _KEY)
 
 
@@ -71,7 +92,9 @@ def configure(window):
         prompt = QMessageBox(window)
         prompt.setTextFormat(Qt.PlainText)
         prompt.setWindowTitle("Windows Explorer")
-        if current is not None:
+        if current == "":
+            prompt.setText("Finish removing the incomplete Qt folder shortcut for your account?")
+        elif current is not None:
             prompt.setText(f"Remove the Qt folder shortcut for your Windows account?\n\n{current}")
         else:
             prompt.setText(

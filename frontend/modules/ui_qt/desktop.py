@@ -80,9 +80,9 @@ class DesktopPreferences(QObject):
         self.mode = action.data()
         _set_appearance(self.mode)
 
-    def _workspace(self):
+    def _workspace(self, screen=None):
         window = self.window
-        area = window.screen().availableGeometry()
+        area = (screen or window.screen()).availableGeometry()
         # Reserve the title bar even before the first show, when frame sizes
         # are unknown. Small screens can be narrower than the normal minimum.
         title = window.style().pixelMetric(QStyle.PM_TitleBarHeight)
@@ -91,7 +91,6 @@ class DesktopPreferences(QObject):
         return bounds
 
     def _restore_layout(self, settings):
-        bounds = self._workspace()
         window = self.window
         encoded = settings.get("qt_window")
         restored = False
@@ -104,11 +103,26 @@ class DesktopPreferences(QObject):
         if restored:
             # Never restart minimised, hidden in the tray or in full screen.
             window.setWindowState(window.windowState() & Qt.WindowMaximized)
-        else:
-            window.resize(window.size().boundedTo(bounds.size()))
+        # restoreGeometry can fit the client area to the whole monitor,
+        # leaving the window frame outside it. Keep the saved monitor.
+        screen = QApplication.screenAt(window.geometry().center()) if restored else None
+        bounds = self._workspace(screen)
+        if not window.isMaximized():
+            rect = window.geometry()
+            rect.setSize(rect.size().boundedTo(bounds.size()))
+            if restored:
+                rect.moveLeft(
+                    max(bounds.left(), min(rect.left(), bounds.right() - rect.width() + 1))
+                )
+                rect.moveTop(
+                    max(bounds.top(), min(rect.top(), bounds.bottom() - rect.height() + 1))
+                )
+                window.setGeometry(rect)
+            else:
+                window.resize(rect.size())
 
         width = settings.get("qt_sidebar_width")
-        if type(width) is int and 0 < width <= 32768:
+        if type(width) is int and 0 < width < bounds.width():
             window.splitter.setSizes([width, DEFAULT_PANES[1]])
 
     def reset_layout(self):

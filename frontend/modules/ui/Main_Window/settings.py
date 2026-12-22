@@ -306,6 +306,7 @@ class SettingsMixin:
             "qt_window",
             "qt_sidebar_width",
             "qt_close_to_tray",
+            "qt_anonymous_hosts",
         ):
             if key in self.settings:
                 cfg[key] = self.settings[key]

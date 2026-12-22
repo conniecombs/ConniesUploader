@@ -4,8 +4,58 @@
 from pathlib import Path
 from unittest.mock import MagicMock
 
+import pytest
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QApplication, QLineEdit, QMessageBox
+
 from modules.ui_qt import explorer
 from tests_qt.test_window import image
+
+
+@pytest.mark.parametrize("locked", [False, True])
+def test_failed_auto_copy_keeps_results_and_supports_retry(
+    window, qtbot, tmp_path, monkeypatch, locked
+):
+    clipboard = MagicMock()
+    monkeypatch.setattr(QApplication, "clipboard", lambda: clipboard)
+    clipboard.text.return_value = "unrelated clipboard contents"
+    if locked:
+        clipboard.setText.side_effect = OSError("locked")
+    path = image(tmp_path, "photo.png")
+    window.view.add_group("Group", [path], {})
+    window.auto_copy.setChecked(True)
+    window.start()
+    manager = window.uploads.manager
+    manager.finish(path)
+    qtbot.waitUntil(lambda: not window.uploads.busy)
+    results = window.feedback.results
+    assert "Try Copy output again" in results.toPlainText()
+    assert "unrelated" not in window.activity.toPlainText()
+    assert "unrelated" not in results.toPlainText()
+    assert window.copy_button.isEnabled() and len(window.uploads.files) == 1
+    clipboard.setText.side_effect = None
+    clipboard.text.return_value = window.uploads.texts[0]
+    window.copy_button.click()
+    clipboard.setText.assert_called_with(window.uploads.texts[0])
+    assert "Copied to clipboard" in results.toPlainText()
+    assert "Try Copy" not in results.toPlainText()
+    assert len(manager.runs) == 1
+
+
+def test_clear_during_upload_requires_confirmation(window, tmp_path, monkeypatch):
+    path = image(tmp_path, "active.png")
+    window.view.add_group("Group", [path], {})
+    window.start()
+    manager = window.uploads.manager
+    confirm = MagicMock(side_effect=[QMessageBox.No, QMessageBox.Yes])
+    monkeypatch.setattr(QMessageBox, "question", confirm)
+    window.clear_button.click()
+    assert confirm.call_args.args[-1] == QMessageBox.No
+    assert window.view.paths() == [path] and window.uploads.busy
+    manager.cancel_batch.assert_not_called()
+    window.clear_button.click()
+    manager.cancel_batch.assert_called_once()
+    assert not window.view.paths() and not window.uploads.busy
 
 
 def test_checks_select_invalid_rows_without_dispatch(window, tmp_path):
@@ -21,6 +71,31 @@ def test_checks_select_invalid_rows_without_dispatch(window, tmp_path):
     window.remove.click()
     window.check_button.click()
     assert window.view.paths() == paths[:1]
+    assert not window.uploads.manager.runs
+
+
+def test_fix_invalid_gallery_title_skips_removed_batches(window, tmp_path, qtbot):
+    window.host.service.setCurrentIndex(window.host.service.findData("imx.to"))
+    window.credentials = {"imx_api": "key", "imx_user": "user", "imx_pass": "password"}
+    window.host.auto_gallery.setChecked(True)
+    tree = window.view
+    tree.add_group("First!", [image(tmp_path, "one.png")], {})
+    remaining = tree.add_group("Second!", [image(tmp_path, "two.png")], {})
+    window.check_button.click()
+    tree.setCurrentIndex(tree.model().index(0, 0))
+    tree.remove_selected()
+    (action,) = window.feedback.fixes.actions()
+    action.trigger()
+    editor = tree.findChild(QLineEdit)
+    assert editor.text() == "Second!"
+    editor.setText("Updated")
+    with qtbot.waitSignal(tree.queue_changed, timeout=1000):
+        qtbot.keyClick(editor, Qt.Key_Return)
+    assert remaining.title == "Updated"
+    action.trigger()
+    assert "Run Check upload again" in window.activity.toPlainText()
+    window.check_button.click()
+    assert "Checks passed" in window.feedback.checks.toPlainText()
     assert not window.uploads.manager.runs
 
 

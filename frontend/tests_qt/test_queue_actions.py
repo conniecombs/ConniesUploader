@@ -9,10 +9,18 @@ from unittest.mock import Mock
 import pytest
 from PySide6.QtCore import QItemSelectionModel, QModelIndex, QPersistentModelIndex, Qt
 from PySide6.QtGui import QContextMenuEvent
-from PySide6.QtWidgets import QApplication, QMenu
+from PySide6.QtWidgets import (
+    QApplication,
+    QLineEdit,
+    QMenu,
+    QMessageBox,
+    QStyle,
+    QStyleOptionViewItem,
+)
 
 from modules.ui_qt import queue_actions
 from modules.ui_qt.queue_view import QueueView
+from tests_qt.test_window import image
 
 
 @pytest.fixture
@@ -52,6 +60,91 @@ def test_demo_without_uploader_has_no_pending_controller_actions(qtbot):
 
 def action(menu, label):
     return next(a for a in menu.actions() if a.text().split("\t")[0] == label)
+
+
+def test_cover_checkbox_mouse_space_and_busy_lock(tree, qtbot):
+    group = tree.add_group("Batch", ["a", "b"], {})
+    model = tree.model()
+    first = model.index(0, 0, model.index(0, 0))
+    second = first.siblingAtRow(1)
+    assert first.data(Qt.CheckStateRole) == Qt.Unchecked
+    assert second.data(Qt.DecorationRole) is None
+    option = QStyleOptionViewItem()
+    tree.initViewItemOption(option)
+    tree.itemDelegate().initStyleOption(option, first)
+    option.rect = tree.visualRect(first)
+    box = tree.style().subElementRect(QStyle.SE_ItemViewItemCheckIndicator, option, tree)
+    assert box.isValid()
+    with qtbot.waitSignal(tree.queue_changed, timeout=500):
+        qtbot.mouseClick(tree.viewport(), Qt.LeftButton, pos=box.center())
+    assert first.data(Qt.CheckStateRole) == Qt.Checked
+    assert group.cover_filepaths() == ["a"]
+    tree.setCurrentIndex(second)
+    qtbot.keyClick(tree, Qt.Key_Space)
+    assert group.cover_filepaths() == ["a", "b"]
+    tree.set_auto_covers(0)
+    assert group.cover_filepaths() == ["a", "b"]
+    tree.set_busy(True)
+    qtbot.keyClick(tree, Qt.Key_Space)
+    qtbot.mouseClick(tree.viewport(), Qt.LeftButton, pos=box.center())
+    assert group.cover_filepaths() == ["a", "b"]
+    assert not model.setData(first, Qt.Unchecked, Qt.CheckStateRole)
+    tree.set_busy(False)
+    qtbot.mouseClick(tree.viewport(), Qt.LeftButton, pos=box.center())
+    assert group.cover_filepaths() == ["b"]
+
+
+def test_rename_batch_from_image_keeps_choices_and_cannot_edit_active_queue(tree, qtbot):
+    group = tree.add_group("Bad name!", ["a", "b"], {}, 1)
+    group.selected_thread = "Forum"
+    group.selected_template = "Template"
+    group.gallery_id = "assigned"
+    group.gallery_name = "Remote name"
+    model = tree.model()
+    heading = model.index(0, 0)
+    select(tree, model.index(1, 0, heading))
+    qtbot.keyClick(tree, Qt.Key_F2)
+    editor = tree.findChild(QLineEdit)
+    assert editor is not None and editor.text() == "Bad name!"
+    editor.setText("  Album [1]  ")
+    with qtbot.waitSignal(tree.queue_changed, timeout=500):
+        qtbot.keyClick(editor, Qt.Key_Return)
+    assert heading.data() == "Album [1] (0/2)"
+    assert group.title == "Album [1]"
+    assert tree.selected_paths() == ["b"]
+    assert tree.currentIndex().data() == "b"
+    assert group.cover_filepaths() == ["a"]
+    assert (group.selected_template, group.selected_thread) == ("Template", "Forum")
+    assert (group.gallery_id, group.gallery_name) == ("assigned", "Remote name")
+    assert not model.setData(heading, "   ", Qt.EditRole)
+    tree.set_busy(True)
+    assert not model.setData(heading, "Busy", Qt.EditRole)
+    tree.set_busy(False)
+    tree.start()
+    assert not action(tree.commands.menu(), "Rename batch").isEnabled()
+    assert not model.setData(heading, "Started", Qt.EditRole)
+    assert group.title == "Album [1]"
+
+
+def test_menu_rename_corrects_imx_automatic_gallery_check(window, qtbot, tmp_path):
+    window.host.service.setCurrentIndex(window.host.service.findData("imx.to"))
+    window.credentials = {"imx_api": "key", "imx_user": "user", "imx_pass": "password"}
+    window.host.auto_gallery.setChecked(True)
+    view = window.view
+    group = view.add_group("Album!", [image(tmp_path, "photo.png")], {})
+    window.check_button.click()
+    assert "IMX gallery names" in window.feedback.checks.toPlainText()
+    assert window.uploads.manager is None
+    select(view, view.model().index(0, 0))
+    action(view.commands.menu(), "Rename batch").trigger()
+    editor = view.findChild(QLineEdit)
+    editor.setText("Album")
+    with qtbot.waitSignal(view.queue_changed, timeout=500):
+        qtbot.keyClick(editor, Qt.Key_Return)
+    window.check_button.click()
+    assert group.title == "Album"
+    assert "Checks passed" in window.feedback.checks.toPlainText()
+    assert not window.uploads.manager.runs
 
 
 def test_keyboard_moves_preserve_file_order_cover_and_current_index(tree, qtbot):
@@ -167,7 +260,9 @@ def test_late_sort_cannot_reinsert_a_removed_file(tree, monkeypatch):
     assert tree.paths() == ["a"]
 
 
-def test_menu_remove_count_matches_selected_images_even_across_headings(window):
+def test_menu_remove_count_matches_selected_images_even_across_headings(window, monkeypatch):
+    confirm = Mock(side_effect=[QMessageBox.No, QMessageBox.Yes])
+    monkeypatch.setattr(QMessageBox, "question", confirm)
     tree = window.view
     for title, files in (("First", "ab"), ("Middle", "cd"), ("Last", "ef")):
         tree.add_group(title, list(files), {})
@@ -180,9 +275,13 @@ def test_menu_remove_count_matches_selected_images_even_across_headings(window):
         m.index(0, 0, m.index(2, 0)),
     )
     action(tree.commands.menu(), "Remove 2 images").trigger()
+    confirm.assert_not_called()
     assert tree.paths() == list("acdf")
     assert [g.title for g in tree.groups] == ["First", "Middle", "Last"]
     select(tree, m.index(0, 0), m.index(2, 0))
+    action(tree.commands.menu(), "Remove 2 batches").trigger()
+    assert tree.paths() == list("acdf")
+    assert confirm.call_args.args[-1] == QMessageBox.No
     action(tree.commands.menu(), "Remove 2 batches").trigger()
     assert tree.paths() == list("cd")
 

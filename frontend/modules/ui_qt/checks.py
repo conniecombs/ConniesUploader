@@ -18,6 +18,7 @@ class UploadChecks:
     issues: list[str] = field(default_factory=list)
     details: list[str] = field(default_factory=list)
     invalid: list[str] = field(default_factory=list)
+    invalid_titles: list[tuple[object, str]] = field(default_factory=list)
     fixes: set[str] = field(default_factory=set)
 
     def problem(self, text, action=""):
@@ -34,7 +35,7 @@ class UploadChecks:
             return
 
         count = sum(map(len, self.jobs.values()))
-        self.details.insert(0, f"{plugin.name} · {count:,} images in {len(self.jobs)} batches")
+        self.details.insert(0, f"{plugin.name} · Images: {count:,} · Batches: {len(self.jobs):,}")
         errors, self.invalid = queue_inputs.check_upload_files(plugin, self.jobs)
         if errors:
             self.issues.extend(errors)
@@ -66,7 +67,13 @@ class UploadChecks:
                     try:
                         validate_gallery_name(group.title)
                     except ImxApiError as exc:
-                        self.problem(f"{group.title} · {exc}", "galleries")
+                        if group.pending:
+                            self.invalid_titles.append((group, group.title))
+                            self.problem(
+                                f"{group.title} · {exc} Rename the batch with F2.", "rename"
+                            )
+                        else:
+                            self.problem(f"{group.title} · {exc}", "galleries")
                 self.details.append(f"{group.title} · Automatic gallery")
             elif gallery := gallery_for_group(group, service, settings):
                 gallery_id = gallery["id"]

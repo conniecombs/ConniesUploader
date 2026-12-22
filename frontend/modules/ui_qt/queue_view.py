@@ -3,12 +3,13 @@
 
 """Grouped Qt upload queue with painted thumbnails and progress bars."""
 
+from collections import defaultdict
 from dataclasses import dataclass, field
 from os.path import basename
 from uuid import uuid4
 
 from PySide6.QtCore import QAbstractItemModel, QMimeData, QModelIndex, QSize, Qt, Signal
-from PySide6.QtGui import QPixmap
+from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
     QHeaderView,
@@ -66,9 +67,9 @@ class _Row:
 class _QueueModel(QAbstractItemModel):
     """A child's internal ID stays stable when a preceding group is removed."""
 
-    headers = ("Image", "Progress", "Status")
+    headers = ("Cover · Image", "Progress", "Status")
     drag_type = "application/x-conniesuploader-queue"
-    files_moved = Signal()
+    edited = Signal()
 
     def __init__(self, parent):
         super().__init__(parent)
@@ -110,8 +111,9 @@ class _QueueModel(QAbstractItemModel):
         return self.groups[self.positions[index.internalId()]].files[index.row()]
 
     def ordered_paths(self, indexes):
-        selected = {self.path(i) for i in indexes if i.internalId()}
-        return [path for group in self.groups for path in group.files if path in selected]
+        # A single selection or header action need not scan a large queue.
+        rows = {(self.positions[i.internalId()], i.row()) for i in indexes if i.internalId()}
+        return [self.groups[group].files[row] for group, row in sorted(rows)]
 
     def flags(self, index):
         if not index.isValid():
@@ -122,9 +124,14 @@ class _QueueModel(QAbstractItemModel):
         if not index.internalId():
             if self.groups[index.row()].pending:
                 flags |= Qt.ItemIsDragEnabled | Qt.ItemIsDropEnabled
+                if index.column() == 0:
+                    flags |= Qt.ItemIsEditable
             return flags
-        if self.groups[self.positions[index.internalId()]].pending:
+        group = self.groups[self.positions[index.internalId()]]
+        if group.pending:
             flags |= Qt.ItemIsDragEnabled
+        if index.column() == 0 and group.batch[group.files[index.row()]].state not in IN_FLIGHT:
+            flags |= Qt.ItemIsUserCheckable
         return flags
 
     def supportedDropActions(self):
@@ -225,7 +232,7 @@ class _QueueModel(QAbstractItemModel):
             old, [self.index(self.positions[id(group)], column) for group, column in tracked]
         )
         self.layoutChanged.emit()
-        self.files_moved.emit()
+        self.edited.emit()
         return True
 
     def reorder_files(self, orders):
@@ -270,8 +277,55 @@ class _QueueModel(QAbstractItemModel):
         for number in sorted(affected, reverse=True):
             if not self.groups[number].files:
                 self._remove_group(number)
-        self.files_moved.emit()
+        self.edited.emit()
         return True
+
+    def setData(self, index, value, role=Qt.EditRole):
+        if self.busy or not index.isValid() or index.column() != 0:
+            return False
+        if role == Qt.CheckStateRole and index.internalId():
+            # QStyledItemDelegate passes the integer value on some Qt versions.
+            if value not in (Qt.Checked, Qt.Unchecked, Qt.Checked.value, Qt.Unchecked.value):
+                return False
+            checked = value in (Qt.Checked, Qt.Checked.value)
+            return bool(self.set_covers([self.path(index)], checked))
+        if role != Qt.EditRole or index.internalId() or not isinstance(value, str):
+            return False
+        group = self.groups[index.row()]
+        title = value.strip()
+        if not group.pending or not title or title == group.title:
+            return False
+        # Change only the local title. Explicit remote gallery choices belong
+        # to the same batch, and automatic galleries use this title at Start.
+        group.title = title
+        self.dataChanged.emit(index, self.index(index.row(), 2))
+        self.edited.emit()
+        return True
+
+    def set_covers(self, paths, enabled):
+        if self.busy:
+            return 0
+        changed = 0
+        affected = defaultdict(list)
+        for path in paths:
+            number = self.rows[path].group
+            group = self.groups[number]
+            if group.batch[path].state in IN_FLIGHT:
+                continue
+            group.cover_selection_manual = True
+            if (path in group.cover_files) == enabled:
+                continue
+            if enabled:
+                group.cover_files.add(path)
+            else:
+                group.cover_files.discard(path)
+            changed += 1
+            affected[number].append(self.rows[path].position)
+        for number, positions in affected.items():
+            self.refresh(number, positions)
+        if changed:
+            self.edited.emit()
+        return changed
 
     def data(self, index, role=Qt.DisplayRole):
         if not index.isValid():
@@ -281,6 +335,8 @@ class _QueueModel(QAbstractItemModel):
             group = self.groups[index.row()]
             if role == Qt.FontRole:
                 return self.heading
+            if role == Qt.EditRole and column == 0:
+                return group.title
             progress = group.batch.progress
             if role == Qt.ToolTipRole or (role == Qt.DisplayRole and column == 2):
                 details = []
@@ -300,19 +356,25 @@ class _QueueModel(QAbstractItemModel):
             if role == Qt.DisplayRole:
                 if column == 0:
                     return f"{group.title} ({progress.finished}/{progress.total})"
-            if role == Qt.UserRole and column == 1:
-                return round(100 * progress.finished / max(1, progress.total))
+            if column == 1 and role in (Qt.UserRole, Qt.AccessibleTextRole):
+                percent = round(100 * progress.finished / max(1, progress.total))
+                return percent if role == Qt.UserRole else f"{percent}%"
             return None
 
         path = self.path(index)
         row = self.rows[path]
         item = self.groups[row.group].batch[path]
+        if role == Qt.CheckStateRole and column == 0:
+            return Qt.Checked if path in self.groups[row.group].cover_files else Qt.Unchecked
+        if role == Qt.AccessibleDescriptionRole and column == 0:
+            return "Check to mark as a cover image"
         if role == Qt.DecorationRole and column == 0:
             return row.preview
         if role == Qt.ToolTipRole:
             return item.error or path
-        if role == Qt.UserRole and column == 1:
-            return 100 if item.finished else row.percent
+        if column == 1 and role in (Qt.UserRole, Qt.AccessibleTextRole):
+            percent = 100 if item.finished else row.percent
+            return percent if role == Qt.UserRole else f"{percent}%"
         if role == Qt.DisplayRole:
             if column == 0:
                 name = basename(path)
@@ -345,6 +407,9 @@ class _QueueModel(QAbstractItemModel):
 
     @staticmethod
     def _preview(data):
+        if isinstance(data, QImage):
+            # Only the UI thread creates pixmaps. The demo also supplies encoded thumbnails.
+            return QPixmap.fromImage(data)
         if data:
             image = QPixmap()
             if image.loadFromData(data):
@@ -369,12 +434,14 @@ class _QueueModel(QAbstractItemModel):
                 [Qt.DecorationRole],
             )
 
-    def refresh(self, number):
+    def refresh(self, number, positions=None):
         parent = self.index(number, 0)
         self.dataChanged.emit(parent, self.index(number, 2))
         count = self.rowCount(parent)
         if count:
-            self.dataChanged.emit(self.index(0, 0, parent), self.index(count - 1, 2, parent))
+            # Avoid invalidating a large batch for a single progress or cover edit.
+            first, last = (min(positions), max(positions)) if positions else (0, count - 1)
+            self.dataChanged.emit(self.index(first, 0, parent), self.index(last, 2, parent))
 
     def start(self, retry, paths=None):
         requested = set(paths) if paths is not None else None
@@ -479,7 +546,7 @@ class _QueueModel(QAbstractItemModel):
 
     def apply_events(self, events):
         """Keep every transition in arrival order, coalescing only the repaints."""
-        changed = set()
+        changed = defaultdict(list)
         for kind, path, value in events:
             row = self.rows.get(path)
             if row is None:
@@ -500,9 +567,9 @@ class _QueueModel(QAbstractItemModel):
                     row.status = "Processing" if value == "Uploaded" else value
             else:
                 continue
-            changed.add(row.group)
-        for number in changed:
-            self.refresh(number)
+            changed[row.group].append(row.position)
+        for number, positions in changed.items():
+            self.refresh(number, positions)
 
 
 class _QueueDelegate(QStyledItemDelegate):
@@ -538,13 +605,15 @@ class QueueView(QTreeView):
         super().__init__(parent)
         self.queue = _QueueModel(self)
         self.setModel(self.queue)
-        self.queue.files_moved.connect(self.queue_changed)
+        self.queue.edited.connect(self.queue_changed)
         self.setItemDelegate(_QueueDelegate(self))
         self.setIconSize(QSize(40, 40))
         self.setUniformRowHeights(True)
         self.setAlternatingRowColors(True)
         self.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.setSelectionBehavior(QAbstractItemView.SelectRows)
+        # Keep double-click available for expanding and collapsing batches.
+        self.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.setDragDropMode(QAbstractItemView.InternalMove)
         self.setDefaultDropAction(Qt.MoveAction)
         self.setDropIndicatorShown(True)
@@ -636,7 +705,7 @@ class QueueView(QTreeView):
             self.queue_changed.emit()
         return group
 
-    def update_thumbnails(self, group: QueueGroup, thumbnails: dict[str, bytes]):
+    def update_thumbnails(self, group: QueueGroup, thumbnails: dict[str, QImage | bytes]):
         """Apply a worker's preview batch only to the matching import."""
         self.queue.update_thumbnails(group, thumbnails)
 
@@ -648,27 +717,7 @@ class QueueView(QTreeView):
         self.setAcceptDrops(not busy)
 
     def set_covers(self, enabled: bool) -> int:
-        if self.queue.busy:
-            return 0
-        changed = 0
-        affected = set()
-        for path in self.selected_paths():
-            number = self.queue.rows[path].group
-            group = self.queue.groups[number]
-            group.cover_selection_manual = True
-            if (path in group.cover_files) == enabled:
-                continue
-            if enabled:
-                group.cover_files.add(path)
-            else:
-                group.cover_files.discard(path)
-            changed += 1
-            affected.add(number)
-        for number in affected:
-            self.queue.refresh(number)
-        if changed:
-            self.queue_changed.emit()
-        return changed
+        return self.queue.set_covers(self.selected_paths(), enabled)
 
     def set_auto_covers(self, count: int):
         if self.queue.busy:

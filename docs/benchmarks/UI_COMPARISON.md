@@ -4,6 +4,7 @@
 for the [optional Qt upload window](../guides/QT_PREVIEW.md). The offline demo
 and benchmark now import its queue view. The numbers below describe the
 original experiment, before adding production controls.
+For the production Qt window, see the [Stage 4 measurements](QT_STAGE_4.md).
 
 The comparison uses the queue on `WorkingBranch` at `cd9df16`, including
 incremental counters. The proposed migration plan calls this experiment
@@ -79,7 +80,7 @@ These are process starts. A cold disk cache was not simulated.
 
 The probes share the existing plugins, Tk dependencies and bundled uploader.
 The Tk probe creates the current window with empty credentials and no tray
-or scheduler. The Qt probe creates the smaller demo window. Its faster
+or scheduler. At this checkpoint the Qt probe created the smaller demo window. Its faster
 folder startup cannot predict a feature-complete Qt app. The one-file layout
 meets the provisional size and startup targets. Keep the folder result in
 mind when evaluating parallel distribution.

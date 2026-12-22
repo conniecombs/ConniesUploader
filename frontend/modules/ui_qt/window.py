@@ -126,7 +126,7 @@ class MainWindow(QMainWindow):
         self.check_button = self._button(
             bar, "Check upload", self.check_upload, "Ctrl+Shift+Return"
         )
-        self.clear_button = self._button(bar, "Clear list", self.clear, "Ctrl+Delete")
+        self.clear_button = self._button(bar, "Clear list", self._confirm_clear, "Ctrl+Delete")
 
         self.splitter = split = QSplitter()
         layout.addWidget(split, 1)
@@ -158,6 +158,8 @@ class MainWindow(QMainWindow):
         self.mode.setCurrentIndex(max(0, self.mode.findData(self.settings.get("qt_folder_mode"))))
         form.addRow("Folders", self.mode)
         self.template = QComboBox()
+        self.template.setAccessibleName("Output template")
+        self.template.setAccessibleDescription("Choose the default template for upload output.")
         self.template.addItems(self.templates.get_all_keys())
         self.template.setCurrentText(self.settings.get("output_format") or "BBCode")
         self.template.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
@@ -165,7 +167,9 @@ class MainWindow(QMainWindow):
         template_row = QHBoxLayout()
         template_row.addWidget(self.template, 1)
         self._button(template_row, "Edit…", lambda: self.tools.templates())
-        form.addRow("Template", template_row)
+        template_label = QLabel("Te&mplate")
+        template_label.setBuddy(self.template)
+        form.addRow(template_label, template_row)
         self.previews = QCheckBox("Show thumbnails on import")
         self.separate = QCheckBox("Separate batch for each loose file")
         self.auto_copy = QCheckBox("Copy output on completion")
@@ -198,6 +202,7 @@ class MainWindow(QMainWindow):
         self.uncover = self._button(edit, "Unmark", lambda: self.view.set_covers(False))
         self.remove = self._button(edit, "Remove", self._remove)
         QShortcut(QKeySequence.Delete, self.view, self._remove, context=Qt.WidgetShortcut)
+        self.view.setAccessibleName("Upload queue")
         queue_layout.addWidget(self.view, 1)
         self.feedback = Feedback(self)
         self.activity = self.feedback.activity
@@ -206,10 +211,13 @@ class MainWindow(QMainWindow):
         queue_layout.addLayout(folder)
         folder.addWidget(QLabel("Output"))
         self.output_dir = QLineEdit(str(directory))
+        self.output_dir.setAccessibleName("Output folder")
         self.output_dir.setReadOnly(True)
         folder.addWidget(self.output_dir, 1)
         self.browse = self._button(folder, "Choose…", self._choose_output)
+        self.browse.setAccessibleName("Choose output folder")
         self.open_button = self._button(folder, "Open", self._open_output)
+        self.open_button.setAccessibleName("Open saved output folder")
 
         actions = QHBoxLayout()
         layout.addLayout(actions)
@@ -232,24 +240,40 @@ class MainWindow(QMainWindow):
         self.statusBar().addWidget(self.eta)
 
     def _setup_tray(self):
+        self._quitting = False
         icon = self.style().standardIcon(QStyle.SP_FileDialogListView)
         self.tray = QSystemTrayIcon(icon, self)
         self.tray.setToolTip(self.windowTitle())
         menu = QMenu(self)
         menu.addAction("Restore", self._restore)
+        menu.addAction("Scheduled posts…", self._tray_schedule)
         menu.addAction("Quit", self.quit)
         self.tray.setContextMenu(menu)
         self.tray.activated.connect(self._restore)
         self.to_tray = QCheckBox("Close to tray")
         self.to_tray.setEnabled(self.tray.isSystemTrayAvailable() and not icon.isNull())
+        self.to_tray.setToolTip(
+            "Closing hides the window and keeps uploads running. Use File → Exit to quit."
+            if self.to_tray.isEnabled()
+            else "A system tray is unavailable on this desktop."
+        )
         self.to_tray.toggled.connect(self.tray.setVisible)
         self.statusBar().addPermanentWidget(self.to_tray)
 
     def _restore(self, reason=QSystemTrayIcon.Trigger):
         if reason in (QSystemTrayIcon.Trigger, QSystemTrayIcon.DoubleClick):
-            self.showNormal()
+            self.setWindowState(self.windowState() & ~Qt.WindowMinimized)
+            self.show()
             self.raise_()
             self.activateWindow()
+
+    def _tray_schedule(self):
+        self._restore()
+        if dialog := QApplication.activeModalWidget():
+            dialog.raise_()
+            dialog.activateWindow()
+        else:
+            self.tools.scheduled()
 
     def note(self, text):
         self.activity.appendPlainText(str(text))
@@ -341,6 +365,21 @@ class MainWindow(QMainWindow):
 
     def _remove(self):
         if self.remove.isEnabled():
+            groups = self.view.selected_groups()
+            if groups and not self.view.selected_paths():
+                count = sum(len(group.files) for group in groups)
+                if (
+                    QMessageBox.question(
+                        self,
+                        "Remove whole batches?",
+                        f"Remove all images in the selected batches from the queue?\n\n"
+                        f"Batches: {len(groups):,}   Images: {count:,}\nFiles on disk will be kept.",
+                        QMessageBox.Yes | QMessageBox.No,
+                        QMessageBox.No,
+                    )
+                    != QMessageBox.Yes
+                ):
+                    return
             incomplete = [g for g in self.view.groups if g.batch.progress.unsuccessful]
             if self.view.remove_selected():
                 self.uploads.recheck(incomplete)
@@ -469,6 +508,23 @@ class MainWindow(QMainWindow):
         else:
             self.uploads.stop()
 
+    def _confirm_clear(self):
+        if self.uploads.busy or self.imports.busy:
+            if (
+                QMessageBox.question(
+                    self,
+                    "Stop and clear the queue?",
+                    "Clear list stops work and removes all batches from the queue. "
+                    "An upload or forum reply already sent may still finish. "
+                    "Choose No to keep the queue.",
+                    QMessageBox.Yes | QMessageBox.No,
+                    QMessageBox.No,
+                )
+                != QMessageBox.Yes
+            ):
+                return
+        self.clear()
+
     def clear(self):
         self.imports.stop()
         self.uploads.clear()
@@ -478,11 +534,23 @@ class MainWindow(QMainWindow):
 
     def _copy(self):
         if self.uploads.texts:
-            QApplication.clipboard().setText("\n\n".join(self.uploads.texts))
+            text = "\n\n".join(self.uploads.texts)
+            try:
+                clipboard = QApplication.clipboard()
+                clipboard.setText(text)
+                # Some native backends return normally when another app locks
+                # the clipboard. Never log the read-back or assume success.
+                copied = clipboard.text().replace("\r\n", "\n") == text.replace("\r\n", "\n")
+            except (OSError, RuntimeError):
+                copied = False
             if self.uploads.run:
-                self.uploads.run.copied = True
+                self.uploads.run.copied = copied
                 self._summary()
-            self.note("Copied upload output.")
+            self.note(
+                "Copied upload output."
+                if copied
+                else "Clipboard unavailable. Try Copy output again."
+            )
 
     def _retry_save(self):
         self.uploads.retry_save(self.output_dir.text())
@@ -506,14 +574,27 @@ class MainWindow(QMainWindow):
         self.feedback.reveal(self.feedback.results)
 
     def quit(self):
-        self.to_tray.setChecked(False)
-        if self.close():
-            QApplication.quit()
-        elif not self.isVisible():
-            self._restore()
+        # Quit bypasses close-to-tray without changing the user's preference
+        # if they cancel the confirmation for active work.
+        if self._quitting:
+            return
+        self._quitting = True
+        try:
+            if self.close():
+                QApplication.quit()
+            elif not self.isVisible():
+                self._restore()
+        finally:
+            self._quitting = False
 
     def closeEvent(self, event):
-        if self.to_tray.isChecked() and self.tray.isSystemTrayAvailable():
+        if (
+            not self._quitting
+            and not self._closed
+            and self.to_tray.isChecked()
+            and self.tray.isVisible()
+            and self.tray.isSystemTrayAvailable()
+        ):
             self.hide()
             event.ignore()
             return

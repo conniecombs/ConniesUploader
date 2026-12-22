@@ -1320,6 +1320,20 @@ class UploadManager:
                     session_job.state.record_uploaded(fp)
                 session_job.state.settle(fp)
 
+        # Go sends a generic Failed status followed by the actual error. A UI
+        # can drain between those frames and permanently save a generic report.
+        # Keep the file active until the redacted error below, or until _end_job
+        # settles it on batch completion, process loss or local cancellation.
+        # Non-UI consumers still receive both frames.
+        if (
+            evt == "status"
+            and data.get("status") == "Failed"
+            and self._ui_generation is not None
+            and job_id
+            and fp in self.active_files
+        ):
+            return
+
         if evt in ("result", "error") and fp:
             self.active_files.discard(fp)
         if evt == "result" and fp:

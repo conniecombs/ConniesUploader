@@ -224,6 +224,8 @@ def test_late_result_cannot_change_a_new_view(qtbot, cache, monkeypatch, operati
     monkeypatch.setattr(GalleryService, "list_galleries", fetch)
     dialog = manager(qtbot, cache, service)
     dialog.refresh.click()
+    destroyed_on = []
+    dialog.task.destroyed.connect(lambda: destroyed_on.append(current_thread()))
     try:
         qtbot.waitUntil(started.is_set)
         if operation == "switch":
@@ -233,6 +235,8 @@ def test_late_result_cannot_change_a_new_view(qtbot, cache, monkeypatch, operati
     finally:
         release.set()
     qtbot.waitUntil(finished.is_set)
+    qtbot.waitUntil(lambda: bool(destroyed_on))
+    assert destroyed_on == [current_thread()]
     assert not dialog.records and not cache.records_for_service(service)
 
 

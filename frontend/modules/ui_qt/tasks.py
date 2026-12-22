@@ -5,7 +5,7 @@
 
 from threading import Event
 
-from PySide6.QtCore import QObject, QThreadPool, Qt, Signal, Slot
+from PySide6.QtCore import QCoreApplication, QObject, QThreadPool, Qt, Signal, Slot
 
 
 class Task(QObject):
@@ -22,17 +22,18 @@ class Task(QObject):
     _message = Signal(str)
 
     def __init__(self):
-        super().__init__()
+        # A dialog can release its last reference while the worker is still
+        # emitting. Keep the sender alive until its queued outcome reaches
+        # the GUI thread, even on cancellation or a change of host.
+        super().__init__(QCoreApplication.instance())
         self.cancelled = Event()
         self._outcome.connect(self._deliver, Qt.QueuedConnection)
         self._message.connect(self._report, Qt.QueuedConnection)
 
     def start(self, operation):
         def run():
-            if self.cancelled.is_set():
-                return
             try:
-                result = operation(self)
+                result = None if self.cancelled.is_set() else operation(self)
             except Exception as exc:
                 self._outcome.emit(False, exc)
             else:
@@ -53,5 +54,8 @@ class Task(QObject):
 
     @Slot(bool, object)
     def _deliver(self, success, value):
-        if not self.cancelled.is_set():
-            (self.finished if success else self.failed).emit(value)
+        try:
+            if not self.cancelled.is_set():
+                (self.finished if success else self.failed).emit(value)
+        finally:
+            self.deleteLater()
