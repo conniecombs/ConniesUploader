@@ -7,15 +7,18 @@ import platform
 from pathlib import Path
 
 from PySide6 import __version__ as pyside_version
-from PySide6.QtCore import qVersion
+from PySide6.QtCore import QUrl, qVersion
+from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
     QDialog,
     QDialogButtonBox,
     QFileDialog,
+    QHBoxLayout,
     QLabel,
     QMessageBox,
     QPlainTextEdit,
+    QPushButton,
     QVBoxLayout,
 )
 
@@ -83,7 +86,12 @@ class DiagnosticsDialog(QDialog):
         self.text = window.tools.recovery if recovery else support_report(window)
         self.details = QPlainTextEdit(self.text)
         self.details.setReadOnly(True)
+        self.details.setAccessibleName(self.windowTitle())
         layout.addWidget(self.details)
+        if recovery:
+            for name, manager in (("Settings", window.store), ("Templates", window.templates)):
+                if issue := manager.get_recovery_issue():
+                    self._recovery_actions(layout, name, issue)
         buttons = QDialogButtonBox(QDialogButtonBox.Close)
         buttons.rejected.connect(self.reject)
         if not recovery:
@@ -92,6 +100,30 @@ class DiagnosticsDialog(QDialog):
             )
             buttons.addButton("Export…", QDialogButtonBox.ActionRole).clicked.connect(self.export)
         layout.addWidget(buttons)
+
+    def _recovery_actions(self, layout, name, issue):
+        backup = issue.get("backup_path")
+        path = backup or issue.get("filepath")
+        if not path:
+            return
+        row = QHBoxLayout()
+        row.addWidget(QLabel(name))
+        row.addStretch()
+        if backup:
+            button = QPushButton("Open backup")
+            button.setAccessibleName(f"Open {name.lower()} backup")
+            button.clicked.connect(lambda: self._open(Path(backup)))
+            row.addWidget(button)
+        folder = QPushButton("Open folder")
+        folder.setAccessibleName(f"Open {name.lower()} folder")
+        folder.clicked.connect(lambda: self._open(Path(path).parent))
+        row.addWidget(folder)
+        layout.addLayout(row)
+
+    def _open(self, path):
+        url = QUrl.fromLocalFile(str(path.absolute()))
+        if not path.exists() or not QDesktopServices.openUrl(url):
+            QMessageBox.warning(self, "File recovery", "Could not open this location.")
 
     def export(self):
         path, _ = QFileDialog.getSaveFileName(

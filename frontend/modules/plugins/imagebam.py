@@ -161,6 +161,13 @@ class ImageBamPlugin(ImageHostPlugin):
                 "placeholder": "Numeric ImageBam gallery token",
                 "advanced": True,
             },
+            {
+                "type": "checkbox",
+                "key": "save_links",
+                "label": "Save Links.txt",
+                "default": False,
+                "advanced": True,
+            },
         ]
 
     def prepare_group(

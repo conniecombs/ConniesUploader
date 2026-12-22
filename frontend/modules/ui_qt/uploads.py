@@ -285,7 +285,7 @@ class UploadSession(QObject):
 
     def retry_save(self, directory):
         for save in list(self.unsaved):
-            if not save.path:
+            if not save.path or save.part == "links":
                 save.directory = str(directory)
             self._write(save)
         self.changed.emit()

@@ -40,6 +40,7 @@ def _preview(group, settings, templates, name, thread_id, template):
         settings,
         templates,
         images=preview_images(sample.files),
+        preview_image_count=len(group.files),
         template_name=template,
         thread_name=name,
         thread_id=thread_id,

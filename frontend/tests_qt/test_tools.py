@@ -88,6 +88,33 @@ def test_template_rename_and_delete_refresh_active_batch_and_default(window, tmp
     assert not first.selected_template and window.template.currentText() == "BBCode"
 
 
+def test_large_preview_uses_full_image_count_in_conditions(window, tmp_path, qtbot):
+    count = PREVIEW_LIMIT + 2
+    paths = [image(tmp_path, f"{i}.png") for i in range(count)]
+    group = window.view.add_group("Photos", paths, {})
+    window.templates.set_template(
+        "Count", f"[if image_count={count}]Full[else]Partial[/if] #image_count# #all_images#"
+    )
+    group.selected_template = "Count"
+    dialog = BatchOptions([group], window._configuration(), window.templates, {})
+    qtbot.addWidget(dialog)
+    editor = TemplateEditor(
+        window.templates, current="Count", preview_data=(paths, "Photos", "200", 0)
+    )
+    qtbot.addWidget(editor)
+    editor._refresh_preview()
+    window.start()
+    for path in paths:
+        window.uploads.manager.finish(path)
+    qtbot.waitUntil(lambda: not window.uploads.busy)
+    actual = window.uploads.texts[0]
+    assert actual.startswith(f"Full {count} ")
+    for preview in (dialog.preview.toPlainText(), editor.raw.toPlainText()):
+        assert preview.startswith(f"Full {count} ")
+        assert preview.count("[img]") == PREVIEW_LIMIT
+    assert actual.count("[img]") == count
+
+
 def test_options_from_selected_file_bound_preview_only(window, tmp_path, qtbot, monkeypatch):
     monkeypatch.setattr(viper_storage, "THREADS_FILE", str(tmp_path / "threads.json"))
     paths = [image(tmp_path, f"{i}.png") for i in range(PREVIEW_LIMIT + 2)]

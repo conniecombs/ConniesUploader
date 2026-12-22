@@ -12,6 +12,7 @@ from modules import config, viper_client, viper_storage
 from modules.ui_qt import uploads
 from modules.ui_qt.batches import BatchOptions
 from modules.ui_qt.scheduled import SchedulePostDialog
+from modules.ui_qt.viper import ViperToolsDialog
 from tests_qt.test_window import image
 
 
@@ -84,6 +85,46 @@ def test_forum_checks_block_upload_before_dispatch(window, tmp_path, forum, monk
     window.start()
     assert window.uploads.manager is None and not forum.login.called
     assert group.batch.pending_count == 1
+
+
+def test_editing_targets_resets_only_changed_destinations(window, tmp_path, forum, monkeypatch):
+    first = target(window, tmp_path, "A")
+    second = target(window, tmp_path, "B")
+    third = target(window, tmp_path, "C")
+    second.selected_thread = "Sky"
+    third.selected_thread = "Sea"
+    saved = viper_storage.load_saved_threads()
+    saved["Sky"] = viper_storage.normalize_thread_record("Sky", "34567")
+    saved["Sea"] = viper_storage.normalize_thread_record("Sea", "56789")
+    viper_storage.save_saved_threads(saved)
+
+    def edit(dialog):
+        updated = dict(dialog.targets)
+        del updated["Nature"]
+        updated["Sky"] = viper_storage.normalize_thread_record("Sky", "78901")
+        updated["Sea"] = {**updated["Sea"], "notes": "Same destination"}
+        assert dialog._commit(updated)
+        return QDialog.Rejected  # Saved changes persist when Close is clicked.
+
+    monkeypatch.setattr(ViperToolsDialog, "exec", edit)
+    window.tools.viper()
+    assert first.selected_thread == second.selected_thread == ""
+    assert third.selected_thread == "Sea"
+    assert "Do not post" in window.activity.toPlainText()
+    assert not forum.login.called
+
+
+def test_failed_target_edit_keeps_batch_choice(window, tmp_path, forum, monkeypatch):
+    group = target(window, tmp_path, "A")
+
+    def edit(dialog):
+        monkeypatch.setattr(viper_storage, "merge_saved_threads", Mock(side_effect=OSError()))
+        assert not dialog._commit({})
+        return QDialog.Rejected
+
+    monkeypatch.setattr(ViperToolsDialog, "exec", edit)
+    window.tools.viper()
+    assert group.selected_thread == "Nature"
 
 
 def test_confirmed_upload_posts_in_queue_order_to_snapshot(window, tmp_path, forum, qtbot):

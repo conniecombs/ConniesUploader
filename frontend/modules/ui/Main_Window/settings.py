@@ -332,6 +332,16 @@ class SettingsMixin:
         selected_config = settings_view.get_validated_config(selected_service)
         cfg.update(selected_config)
         cfg.update(settings_view.alias_config(selected_service, selected_config))
+        # A manual Qt Vipr ID is shown as its own name in Tk. Keep it until
+        # the user changes the dropdown or Vipr resolves it to a gallery.
+        manual_id = str(self.settings.get("vipr_gal_id") or "").strip()
+        if (
+            manual_id not in {"", "0", "None"}
+            and manual_id.isalnum()
+            and cfg.get("vipr_gallery_name") == self.settings.get("vipr_gallery_name") == manual_id
+            and str(cfg.get("vipr_gal_id") or "") in {"", "0"}
+        ):
+            cfg["vipr_gal_id"] = manual_id
         # A Gallery Manager pick only stands while the host's gallery field
         # still shows it; editing, clearing or re-choosing the field drops it.
         cfg["selected_gallery_by_service"] = self._current_gallery_selections(cfg)

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 """Exercise shortcut consent and rollback entirely in memory on every platform."""
 
+import ctypes
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
@@ -47,6 +48,17 @@ class Registry:
 
 ROOT = "HKCU\\" + explorer._KEY
 COMMAND = ROOT + r"\command"
+
+
+def test_shell_tray_presence_is_rechecked_after_explorer_exits(monkeypatch):
+    monkeypatch.setattr(explorer, "sys", SimpleNamespace(platform="win32"))
+    find = Mock(side_effect=[1234, None, OSError("Unavailable")])
+    loader = Mock(return_value=SimpleNamespace(FindWindowW=find))
+    monkeypatch.setattr(ctypes, "WinDLL", loader, raising=False)
+    assert explorer.shell_tray_available()
+    find.assert_called_once_with("Shell_TrayWnd", None)
+    assert not explorer.shell_tray_available()
+    assert not explorer.shell_tray_available()
 
 
 def test_source_command_quotes_pythonw_script_and_one_folder(tmp_path, monkeypatch):
@@ -136,3 +148,52 @@ def test_install_rolls_back_after_command_write_error(monkeypatch):
     with pytest.raises(PermissionError, match="Write failed"):
         explorer.install(registry)
     assert not registry.keys
+
+
+def test_install_requires_fresh_consent_if_launcher_changes(monkeypatch):
+    registry = Registry()
+    prompt = Mock(Yes=1, No=2)
+    prompt.return_value.exec.return_value = prompt.Yes
+    monkeypatch.setitem(explorer.sys.modules, "winreg", registry)
+    monkeypatch.setattr(explorer, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setattr(explorer, "QMessageBox", prompt)
+    monkeypatch.setattr(explorer, "command", Mock(side_effect=["original", "changed"]))
+    window = Mock()
+    explorer.configure(window)
+    assert not registry.keys
+    prompt.warning.assert_called_once()
+    window.note.assert_not_called()
+
+
+@pytest.mark.parametrize("extra", [ROOT, COMMAND])
+def test_rollback_preserves_concurrent_changes(monkeypatch, extra):
+    registry = Registry()
+    write_value = registry.SetValueEx
+
+    def fail_command(key, *args):
+        if key == COMMAND:
+            write_value(extra, "Unrelated", 0, registry.REG_SZ, "keep")
+            raise PermissionError("Write failed")
+        write_value(key, *args)
+
+    monkeypatch.setattr(registry, "SetValueEx", fail_command)
+    with pytest.raises(PermissionError, match="Write failed"):
+        explorer.install(registry)
+    assert registry.QueryValueEx(extra, "Unrelated")[0] == "keep"
+
+
+@pytest.mark.parametrize("raced", [ROOT, COMMAND])
+def test_create_key_does_not_replace_a_concurrent_install(monkeypatch, raced):
+    registry = Registry()
+    create = registry.CreateKey
+
+    def open_existing(parent, name):
+        handle = create(parent, name)
+        if parent + "\\" + name == raced:
+            registry.SetValueEx(raced, "", 0, registry.REG_SZ, "Other action")
+        return handle
+
+    monkeypatch.setattr(registry, "CreateKey", open_existing)
+    with pytest.raises(FileExistsError):
+        explorer.install(registry)
+    assert registry.QueryValueEx(raced, "")[0] == "Other action"

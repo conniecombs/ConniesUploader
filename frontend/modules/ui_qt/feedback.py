@@ -15,6 +15,16 @@ from PySide6.QtWidgets import (
 )
 
 
+def copy_text(text: str) -> bool:
+    """Some native backends silently ignore writes to a locked clipboard."""
+    try:
+        clipboard = QApplication.clipboard()
+        clipboard.setText(text)
+        return clipboard.text().replace("\r\n", "\n") == text.replace("\r\n", "\n")
+    except (OSError, RuntimeError):
+        return False
+
+
 class Feedback(QTabWidget):
     def __init__(self, window):
         super().__init__(window)
@@ -22,6 +32,7 @@ class Feedback(QTabWidget):
         self.setMaximumHeight(164)
         self.setMinimumHeight(120)
         self.setDocumentMode(True)
+        self.tabBar().setAccessibleName("Upload reports")
         self.setUsesScrollButtons(True)
         self.activity = self._page("Activity")
         self.activity.setMaximumBlockCount(200)
@@ -34,17 +45,20 @@ class Feedback(QTabWidget):
         row.setContentsMargins(0, 0, 0, 0)
         self.fix_button = QToolButton()
         self.fix_button.setText("Fix…")
+        self.fix_button.setAccessibleName("Fix upload issues")
         self.fix_button.setPopupMode(QToolButton.InstantPopup)
         self.fixes = QMenu(self.fix_button)
         self.fix_button.setMenu(self.fixes)
         row.addWidget(self.fix_button)
         copy = QToolButton()
         copy.setText("Copy")
+        copy.setAccessibleName("Copy report")
         copy.setToolTip("Copy selected text or the entire visible report")
         copy.clicked.connect(self._copy)
         row.addWidget(copy)
         hide = QToolButton()
         hide.setText("Hide")
+        hide.setAccessibleName("Hide reports")
         hide.clicked.connect(self.hide)
         row.addWidget(hide)
         self.setCornerWidget(corner)
@@ -62,10 +76,10 @@ class Feedback(QTabWidget):
 
     def _copy(self):
         page = self.currentWidget()
-        if page.textCursor().hasSelection():
-            page.copy()
-        elif text := page.toPlainText():
-            QApplication.clipboard().setText(text)
+        cursor = page.textCursor()
+        text = cursor.selection().toPlainText() if cursor.hasSelection() else page.toPlainText()
+        if text and not copy_text(text):
+            self.window.note("Clipboard unavailable. Try Copy report again.")
 
     def reveal(self, page):
         self.setCurrentWidget(page)

@@ -43,6 +43,28 @@ def save(qtbot, tools):
     qtbot.waitUntil(lambda: tools.task is None)
 
 
+def test_target_reload_preserves_choices_on_read_error(qtbot, monkeypatch):
+    load = Mock(side_effect=viper_storage.ThreadTargetError("Could not read targets"))
+    monkeypatch.setattr(viper_storage, "load_saved_threads", load)
+    dialog = ViperToolsDialog({})
+    qtbot.addWidget(dialog)
+    assert not dialog.open_button.isEnabled()
+    assert "Could not read targets" in dialog.status.text()
+    removed = []
+    dialog.destinations_removed.connect(removed.append)
+    record = viper_storage.normalize_thread_record("Birds", "789")
+    load.side_effect = [
+        {"Birds": record},
+        viper_storage.ThreadTargetError("Could not read targets"),
+        {},
+    ]
+    dialog.reload()
+    dialog.reload()
+    assert "Birds" in dialog.targets and not removed
+    dialog.reload()
+    assert removed == [{"Birds"}]
+
+
 def test_credentials_and_login_use_the_shared_dict_and_off_thread_client(tools, qtbot, monkeypatch):
     writes = {}
     monkeypatch.setattr(CredentialsManager, "save_all_credentials", writes.update)

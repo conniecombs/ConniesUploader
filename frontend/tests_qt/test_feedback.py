@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from PySide6.QtCore import Qt
+from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import QApplication, QLineEdit, QMessageBox
 
 from modules.ui_qt import explorer
@@ -40,6 +41,24 @@ def test_failed_auto_copy_keeps_results_and_supports_retry(
     assert "Copied to clipboard" in results.toPlainText()
     assert "Try Copy" not in results.toPlainText()
     assert len(manager.runs) == 1
+
+
+def test_report_copy_uses_selected_lines_and_handles_locked_clipboard(window, monkeypatch):
+    clipboard = MagicMock()
+    monkeypatch.setattr(QApplication, "clipboard", lambda: clipboard)
+    report = window.feedback.results
+    window.feedback.reveal(report)
+    report.setPlainText("one\ntwo\nthree")
+    cursor = report.textCursor()
+    cursor.setPosition(7, QTextCursor.KeepAnchor)
+    report.setTextCursor(cursor)
+    clipboard.text.return_value = "one\r\ntwo"
+    window.feedback._copy()
+    clipboard.setText.assert_called_once_with("one\ntwo")
+    assert "Clipboard unavailable" not in window.activity.toPlainText()
+    clipboard.setText.side_effect = RuntimeError("locked")
+    window.feedback._copy()
+    assert "Try Copy report again" in window.activity.toPlainText()
 
 
 def test_clear_during_upload_requires_confirmation(window, tmp_path, monkeypatch):

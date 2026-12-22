@@ -53,6 +53,7 @@ class UploadChecks:
 
     def _galleries(self, settings):
         service = settings["service"]
+        vipr_name = str(settings.get("vipr_gallery_name") or "").strip()
         for group in self.jobs:
             try:
                 check_gallery_assignments([group], settings)
@@ -89,6 +90,13 @@ class UploadChecks:
                     ).isalnum()
                 ):
                     self.problem(f"{group.title} has an invalid gallery ID.", "galleries")
+            elif service == "vipr.im" and vipr_name not in {"", "None"}:
+                self.problem(
+                    f'Vipr gallery "{vipr_name}" has no upload ID. Select it again, '
+                    "enter its ID or clear the unmatched gallery.",
+                    "galleries",
+                )
+                vipr_name = ""  # One warning covers all unassigned batches.
 
     def _forum(self, credentials):
         groups = [g for g in self.jobs if g.selected_thread]

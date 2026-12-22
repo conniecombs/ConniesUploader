@@ -181,8 +181,21 @@ class WindowTools(QObject):
 
         window = self.window
         if window._load_credentials():
-            run_dialog(
-                ViperToolsDialog(window.credentials, window, scheduling=bool(self.scheduler))
+            dialog = ViperToolsDialog(window.credentials, window, scheduling=bool(self.scheduler))
+            dialog.destinations_removed.connect(self._reset_targets)
+            run_dialog(dialog)
+
+    def _reset_targets(self, names):
+        count = 0
+        for group in self.window.view.groups:
+            if group.selected_thread in names:
+                group.selected_thread = ""
+                count += 1
+        if count:
+            self.window.view.refresh_headings()
+            self.window.note(
+                f"Posting targets changed. Reset {count} batch(es) to Do not post. "
+                "Use Batch options to select a new target."
             )
 
     def history(self):

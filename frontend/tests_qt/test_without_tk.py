@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: MIT
+"""Exercise the Qt startup path in a fresh interpreter without any Tk dependencies."""
+
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+
+def test_qt_can_open_without_tk(tmp_path):
+    env = os.environ.copy()
+    for key in ("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME"):
+        env[key] = str(tmp_path)
+    env.update(
+        PYTHONPATH=str(Path(__file__).resolve().parents[1]),
+        QT_QPA_PLATFORM="offscreen",
+        PYTHON_KEYRING_BACKEND="keyring.backends.null.Keyring",
+        CONNIESUPLOADER_CRASH_LOG_FILE=str(tmp_path / "test.log"),
+    )
+    subprocess.run(
+        [sys.executable, "-B", str(Path(__file__).resolve()), "--ui", "qt", "first image.png"],
+        cwd=tmp_path,
+        env=env,
+        check=True,
+        timeout=45,
+    )
+
+
+if __name__ == "__main__":
+    for module in (
+        "tkinter",
+        "_tkinter",
+        "customtkinter",
+        "tkinterdnd2",
+        "pystray",
+        "pyperclip",
+        "modules.ui",
+        "modules.plugins.schema_renderer",
+    ):
+        sys.modules[module] = None
+
+    from PIL import Image
+    from PySide6.QtCore import QTimer
+    from PySide6.QtWidgets import QApplication
+
+    import main
+    from modules.ui_qt import app
+
+    Image.new("RGB", (40, 40), "green").save("first image.png")
+    opened = []
+    create_window = app.MainWindow
+
+    def capture():
+        window = create_window(credentials={})
+        opened.append(window)
+        window.imports.report.connect(lambda *_: QTimer.singleShot(0, window.quit))
+        QTimer.singleShot(20000, lambda: QApplication.exit(1))
+        return window
+
+    app.MainWindow = capture
+    assert main.main() == 0
+    (window,) = opened
+    assert window.host.service.count() == 6
+    assert [Path(p).name for p in window.view.paths()] == ["first image.png"]
+    assert not window.uploads.manager

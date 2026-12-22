@@ -235,6 +235,23 @@ def test_context_sort_by_name_reverse_and_copy_errors(tree, monkeypatch, qtbot):
     assert not action(menu, "Sort batch by name").isEnabled()
 
 
+def test_copy_errors_reports_locked_or_stale_clipboard(tree, monkeypatch):
+    messages = []
+    tree.activity.connect(messages.append)
+    clipboard = Mock()
+    monkeypatch.setattr(QApplication, "clipboard", lambda: clipboard)
+    clipboard.text.return_value = "unrelated contents"
+    for error in (None, OSError("locked")):
+        clipboard.setText.side_effect = error
+        tree.commands._copy_errors([("a", "timeout")])
+        assert "Clipboard unavailable" in messages[-1]
+        assert "unrelated" not in messages[-1]
+    clipboard.setText.side_effect = None
+    clipboard.text.return_value = "timeout"
+    tree.commands._copy_errors([("a", "timeout")])
+    assert "Copied upload error details" in messages[-1]
+
+
 def test_modified_time_sort_uses_name_tiebreak_and_keeps_missing_file(tree, qtbot, tmp_path):
     files = [str(tmp_path / name) for name in ("a10.jpg", "a2.jpg", "b.jpg", "missing.jpg")]
     for path, modified in zip(files, [20000, 20000, 10000]):

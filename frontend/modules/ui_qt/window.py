@@ -3,9 +3,10 @@
 
 """Opt-in desktop upload window, queue and publishing tools."""
 
+import sys
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QTimer, QUrl
+from PySide6.QtCore import Qt, QTimer, QUrl, Slot
 from PySide6.QtGui import QDesktopServices, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication,
@@ -38,8 +39,8 @@ from modules.upload_results import collect_secrets, redact_secrets
 
 from .checks import select_jobs
 from .credentials import CredentialsDialog
-from .desktop import DEFAULT_PANES, DEFAULT_SIZE, DesktopPreferences
-from .feedback import Feedback
+from .desktop import DEFAULT_PANES, DEFAULT_SIZE, ControlRow, DesktopPreferences
+from .feedback import Feedback, copy_text
 from .imports import Importer
 from .queue_view import QueueView
 from .settings import HostSettings
@@ -59,9 +60,10 @@ class MainWindow(QMainWindow):
         super().__init__()
         self.setWindowTitle(f"Connie’s Uploader {config.APP_VERSION} · Qt preview")
         self.resize(*DEFAULT_SIZE)
-        self.setMinimumSize(930, 620)
+        self.setMinimumSize(560, 460)
         self.store = settings_manager or SettingsManager()
         self.settings = self.store.load()
+        self._preferences_saved = False
         self.templates = templates or TemplateManager()
         self.credentials = credentials
         self._closed = False
@@ -81,6 +83,7 @@ class MainWindow(QMainWindow):
         self.host.changed.connect(self._host_changed)
         self.view.queue_changed.connect(self.refresh)
         self.view.files_dropped.connect(self.import_paths)
+        self.view.files_dropped_on_batch.connect(self.import_paths)
         self.view.retry_requested.connect(lambda paths: self.start(retry=True, paths=paths))
         self.view.remove_requested.connect(self._remove)
         self.view.options_requested.connect(self.tools.batch_options)
@@ -98,6 +101,44 @@ class MainWindow(QMainWindow):
             "Ready. Choose Batch options to set a template or forum target. Scheduled posting is off."
         )
         self.view.setFocus()
+        QShortcut("F6", self, lambda: self._focus_pane(1))
+        QShortcut("Shift+F6", self, lambda: self._focus_pane(-1))
+        QApplication.instance().focusChanged.connect(self._show_focus)
+        # The rows may wrap after focus moves or while the window shrinks.
+        # Wait for the scroll areas to apply their new layout before revealing it.
+        for area in self.sidebar, self.centralWidget():
+            for bar in area.horizontalScrollBar(), area.verticalScrollBar():
+                bar.rangeChanged.connect(self._show_focus, Qt.QueuedConnection)
+
+    @Slot()
+    def _show_focus(self):
+        # Label mnemonics and F6 bypass QScrollArea's normal Tab handling.
+        current = QApplication.focusWidget()
+        if current is None or current.window() is not self:
+            return
+        if self.sidebar.isAncestorOf(current):
+            self.sidebar.ensureWidgetVisible(current, 8, 8)
+        if self.centralWidget().widget().isAncestorOf(current):
+            self.centralWidget().ensureWidgetVisible(current, 8, 8)
+
+    def _focus_pane(self, direction):
+        panes = (
+            (self.view, self.view),
+            (self.feedback, self.feedback.currentWidget()),
+            (self.sidebar, self.host.service),
+        )
+        active = [(p, first) for p, first in panes if p.isVisible() and p.isEnabled()]
+        focus = self.focusWidget()
+        for i, (pane, _) in enumerate(active):
+            if focus is pane or (focus and pane.isAncestorOf(focus)):
+                active[(i + direction) % len(active)][1].setFocus(Qt.ShortcutFocusReason)
+                return
+        self.view.setFocus(Qt.ShortcutFocusReason)
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if hasattr(self, "desktop"):
+            self.desktop.fit_panes(event.size())
 
     @staticmethod
     def _button(layout, title, callback, shortcut=None):
@@ -111,16 +152,19 @@ class MainWindow(QMainWindow):
 
     def _build(self, directory):
         panel = QWidget()
-        self.setCentralWidget(panel)
+        scroll = QScrollArea()
+        scroll.setFrameShape(QScrollArea.NoFrame)
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(panel)
+        scroll.setFocusPolicy(Qt.NoFocus)
+        self.setCentralWidget(scroll)
         layout = QVBoxLayout(panel)
-        layout.setContentsMargins(16, 12, 16, 12)
-        layout.setSpacing(10)
-        bar = QHBoxLayout()
-        layout.addLayout(bar)
-        bar.addWidget(QLabel("<h2>Upload queue</h2>"))
+        header = ControlRow(layout)
+        header.left.addWidget(QLabel("<h2>Upload queue</h2>"))
         self.count = QLabel()
-        bar.addWidget(self.count)
-        bar.addStretch()
+        header.left.addWidget(self.count)
+        header.left.addStretch()
+        bar = header.right
         self.add_files = self._button(bar, "Add files…", self._files, QKeySequence.Open)
         self.add_folder = self._button(bar, "Add folder…", self._folder, "Ctrl+Shift+O")
         self.check_button = self._button(
@@ -131,6 +175,8 @@ class MainWindow(QMainWindow):
         self.splitter = split = QSplitter()
         layout.addWidget(split, 1)
         self.sidebar = QScrollArea()
+        self.sidebar.setAccessibleName("Upload settings")
+        self.sidebar.setFocusPolicy(Qt.NoFocus)
         self.sidebar.setWidgetResizable(True)
         self.sidebar.setFrameShape(QScrollArea.NoFrame)
         self.sidebar.setMinimumWidth(290)
@@ -156,7 +202,8 @@ class MainWindow(QMainWindow):
         self.mode.addItem("One combined batch", "single")
         self.mode.addItem("Immediate subfolders", "immediate")
         self.mode.setCurrentIndex(max(0, self.mode.findData(self.settings.get("qt_folder_mode"))))
-        form.addRow("Folders", self.mode)
+        self.mode.setAccessibleName("Folder grouping")
+        form.addRow("Fol&ders", self.mode)
         self.template = QComboBox()
         self.template.setAccessibleName("Output template")
         self.template.setAccessibleDescription("Choose the default template for upload output.")
@@ -166,7 +213,8 @@ class MainWindow(QMainWindow):
         self.template.setMinimumContentsLength(12)
         template_row = QHBoxLayout()
         template_row.addWidget(self.template, 1)
-        self._button(template_row, "Edit…", lambda: self.tools.templates())
+        editor = self._button(template_row, "Edit…", lambda: self.tools.templates())
+        editor.setAccessibleName("Edit output templates")
         template_label = QLabel("Te&mplate")
         template_label.setBuddy(self.template)
         form.addRow(template_label, template_row)
@@ -190,11 +238,11 @@ class MainWindow(QMainWindow):
         split.setSizes(DEFAULT_PANES)
         queue_layout = QVBoxLayout(right)
         queue_layout.setContentsMargins(6, 0, 0, 0)
-        edit = QHBoxLayout()
-        queue_layout.addLayout(edit)
+        editing = ControlRow(queue_layout)
         self.hint = QLabel("Drop images or folders here")
-        edit.addWidget(self.hint)
-        edit.addStretch()
+        editing.left.addWidget(self.hint)
+        editing.left.addStretch()
+        edit = editing.right
         self.batch_options = self._button(
             edit, "Batch options…", lambda: self.tools.batch_options(), "Ctrl+B"
         )
@@ -203,14 +251,17 @@ class MainWindow(QMainWindow):
         self.remove = self._button(edit, "Remove", self._remove)
         QShortcut(QKeySequence.Delete, self.view, self._remove, context=Qt.WidgetShortcut)
         self.view.setAccessibleName("Upload queue")
+        self.view.setAccessibleDescription("F6 moves between the queue, reports and settings.")
         queue_layout.addWidget(self.view, 1)
         self.feedback = Feedback(self)
         self.activity = self.feedback.activity
         queue_layout.addWidget(self.feedback)
         folder = QHBoxLayout()
         queue_layout.addLayout(folder)
-        folder.addWidget(QLabel("Output"))
+        destination = QLabel("&Output")
+        folder.addWidget(destination)
         self.output_dir = QLineEdit(str(directory))
+        destination.setBuddy(self.output_dir)
         self.output_dir.setAccessibleName("Output folder")
         self.output_dir.setReadOnly(True)
         folder.addWidget(self.output_dir, 1)
@@ -219,8 +270,8 @@ class MainWindow(QMainWindow):
         self.open_button = self._button(folder, "Open", self._open_output)
         self.open_button.setAccessibleName("Open saved output folder")
 
-        actions = QHBoxLayout()
-        layout.addLayout(actions)
+        footer = ControlRow(layout)
+        actions = footer.left
         self.progress = QProgressBar()
         self.progress.setAccessibleName("Overall progress")
         actions.addWidget(self.progress, 1)
@@ -229,6 +280,7 @@ class MainWindow(QMainWindow):
             actions, "Schedule output…", lambda: self.tools.schedule()
         )
         self.save_button = self._button(actions, "Save output again", self._retry_save)
+        actions = footer.right
         self.retry = self._button(actions, "Retry failed", lambda: self.start(retry=True), "Ctrl+R")
         self.stop_button = self._button(actions, "Stop", self.stop, "Esc")
         self.upload = self._button(actions, "Start upload", self.start, "Ctrl+Return")
@@ -238,6 +290,16 @@ class MainWindow(QMainWindow):
         self.statusBar().addWidget(self.state, 1)
         self.eta = QLabel()
         self.statusBar().addWidget(self.eta)
+
+    def _tray_available(self):
+        if not self.tray.isSystemTrayAvailable():
+            return False
+        if sys.platform == "win32" and QApplication.platformName() == "windows":
+            # Qt can report an available tray even on a desktop without Explorer.
+            from .explorer import shell_tray_available
+
+            return shell_tray_available()
+        return True
 
     def _setup_tray(self):
         self._quitting = False
@@ -251,7 +313,7 @@ class MainWindow(QMainWindow):
         self.tray.setContextMenu(menu)
         self.tray.activated.connect(self._restore)
         self.to_tray = QCheckBox("Close to tray")
-        self.to_tray.setEnabled(self.tray.isSystemTrayAvailable() and not icon.isNull())
+        self.to_tray.setEnabled(self._tray_available() and not icon.isNull())
         self.to_tray.setToolTip(
             "Closing hides the window and keeps uploads running. Use File → Exit to quit."
             if self.to_tray.isEnabled()
@@ -353,7 +415,7 @@ class MainWindow(QMainWindow):
         if path:
             self.import_paths([path])
 
-    def import_paths(self, paths):
+    def import_paths(self, paths, target=None):
         if not self.uploads.busy:
             self.imports.start(
                 paths,
@@ -361,6 +423,7 @@ class MainWindow(QMainWindow):
                 separate=self.separate.isChecked(),
                 previews=self.previews.isChecked(),
                 covers=self.host.cover_count,
+                target=target,
             )
 
     def _remove(self):
@@ -424,7 +487,9 @@ class MainWindow(QMainWindow):
 
     def _credentials(self):
         if self._load_credentials():
-            run_dialog(CredentialsDialog(self.credentials, self))
+            fields = self.host.plugin.metadata.get("credentials")
+            key = fields[0]["key"] if fields else None
+            run_dialog(CredentialsDialog(self.credentials, self, focus_key=key))
 
     def _configuration(self, save=False):
         cfg = self.host.preferences() if save else self.host.configuration()
@@ -442,11 +507,24 @@ class MainWindow(QMainWindow):
         return cfg
 
     def _save_preferences(self):
+        issue = self.store.get_recovery_issue()
+        if issue and not issue.get("backup_path") and not self._preferences_saved:
+            choice = QMessageBox.question(
+                self,
+                "Replace unreadable settings?",
+                "The original settings could not be read or backed up. Saving will replace "
+                "the original file. Choose No to make a backup first.\n\nReplace it now?",
+                QMessageBox.Yes | QMessageBox.No,
+                QMessageBox.No,
+            )
+            if choice != QMessageBox.Yes:
+                return
         try:
             self.store.save(self._configuration(save=True))
         except Exception:
             self.note("Could not save preferences. Check the settings file and permissions.")
         else:
+            self._preferences_saved = True
             self.note("Saved preferences.")
 
     def check_upload(self):
@@ -535,14 +613,7 @@ class MainWindow(QMainWindow):
     def _copy(self):
         if self.uploads.texts:
             text = "\n\n".join(self.uploads.texts)
-            try:
-                clipboard = QApplication.clipboard()
-                clipboard.setText(text)
-                # Some native backends return normally when another app locks
-                # the clipboard. Never log the read-back or assume success.
-                copied = clipboard.text().replace("\r\n", "\n") == text.replace("\r\n", "\n")
-            except (OSError, RuntimeError):
-                copied = False
+            copied = copy_text(text)
             if self.uploads.run:
                 self.uploads.run.copied = copied
                 self._summary()
@@ -593,7 +664,7 @@ class MainWindow(QMainWindow):
             and not self._closed
             and self.to_tray.isChecked()
             and self.tray.isVisible()
-            and self.tray.isSystemTrayAvailable()
+            and self._tray_available()
         ):
             self.hide()
             event.ignore()

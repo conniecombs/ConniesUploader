@@ -3,12 +3,13 @@
 
 """Desktop settings for the Qt window. Saving remains an explicit action."""
 
-from PySide6.QtCore import QObject, QRect, QSize, Qt
+from PySide6.QtCore import QEvent, QObject, QRect, QSize, Qt
 from PySide6.QtGui import QActionGroup, QColor, QPalette
-from PySide6.QtWidgets import QApplication, QStyle
+from PySide6.QtWidgets import QApplication, QBoxLayout, QHBoxLayout, QStyle, QWidget
 
 DEFAULT_SIZE = (1190, 800)
 DEFAULT_PANES = (330, 810)
+STACKED_PANES = (120, 420)
 _SCHEMES = {
     "System": Qt.ColorScheme.Unknown,
     "Light": Qt.ColorScheme.Light,
@@ -49,6 +50,36 @@ def _set_appearance(mode):
     QApplication.setPalette(palette)
 
 
+class ControlRow(QWidget):
+    """Keep related controls together and wrap at their native minimum widths."""
+
+    def __init__(self, parent):
+        super().__init__()
+        self.row = QBoxLayout(QBoxLayout.LeftToRight, self)
+        self.row.setContentsMargins(0, 0, 0, 0)
+        self.left, self.right = QHBoxLayout(), QHBoxLayout()
+        self.row.addLayout(self.left)
+        self.row.addLayout(self.right)
+        parent.addWidget(self)
+
+    def minimumSizeHint(self):
+        # Let the splitter shrink the row before deciding whether to wrap.
+        return QSize(
+            max(self.left.minimumSize().width(), self.right.minimumSize().width()),
+            self.row.minimumSize().height(),
+        )
+
+    def event(self, event):
+        if event.type() in (QEvent.Resize, QEvent.LayoutRequest):
+            needed = self.left.minimumSize().width() + self.right.minimumSize().width()
+            wrapped = self.width() < needed + self.row.spacing()
+            direction = QBoxLayout.TopToBottom if wrapped else QBoxLayout.LeftToRight
+            if self.row.direction() != direction:
+                self.row.setDirection(direction)
+                self.updateGeometry()
+        return super().event(event)
+
+
 class DesktopPreferences(QObject):
     def __init__(self, window):
         super().__init__(window)
@@ -62,6 +93,7 @@ class DesktopPreferences(QObject):
         window.to_tray.setChecked(self.tray_requested and window.to_tray.isEnabled())
         window.splitter.setChildrenCollapsible(False)
         self._restore_layout(settings)
+        window.splitter.splitterMoved.connect(self._remember_width)
 
     def add_view_menu(self, menu):
         appearance = menu.addMenu("&Appearance")
@@ -121,9 +153,35 @@ class DesktopPreferences(QObject):
             else:
                 window.resize(rect.size())
 
+        self.sidebar_width = DEFAULT_PANES[0]
         width = settings.get("qt_sidebar_width")
         if type(width) is int and 0 < width < bounds.width():
+            self.sidebar_width = width
             window.splitter.setSizes([width, DEFAULT_PANES[1]])
+
+    def _remember_width(self):
+        split = self.window.splitter
+        if split.orientation() == Qt.Horizontal:
+            self.sidebar_width = split.sizes()[0]
+
+    def fit_panes(self, size):
+        window = self.window
+        split = window.splitter
+        layout = split.parentWidget().layout()
+        short = size.height() < 600
+        margin = 8 if short else 16
+        layout.setContentsMargins(margin, 6 if short else 12, margin, 6 if short else 12)
+        layout.setSpacing(5 if short else 10)
+        window.feedback.setMinimumHeight(72 if short else 120)
+        window.feedback.setMaximumHeight(100 if short else 164)
+        minimum = window.sidebar.minimumWidth() + split.widget(1).minimumSizeHint().width()
+        vertical = size.width() < minimum + split.handleWidth() + 2 * margin
+        if vertical and split.orientation() == Qt.Horizontal:
+            split.setOrientation(Qt.Vertical)
+            split.setSizes(STACKED_PANES)
+        elif not vertical and split.orientation() == Qt.Vertical:
+            split.setOrientation(Qt.Horizontal)
+            split.setSizes([self.sidebar_width, DEFAULT_PANES[1]])
 
     def reset_layout(self):
         self.window.showNormal()
@@ -132,14 +190,21 @@ class DesktopPreferences(QObject):
         rect.setSize(QSize(*DEFAULT_SIZE).boundedTo(bounds.size()))
         rect.moveCenter(bounds.center())
         self.window.setGeometry(rect)
-        self.window.splitter.setSizes(DEFAULT_PANES)
+        self.sidebar_width = DEFAULT_PANES[0]
+        self.window.splitter.setSizes(
+            DEFAULT_PANES if self.window.splitter.orientation() == Qt.Horizontal else STACKED_PANES
+        )
 
     def preferences(self):
         tray = self.window.to_tray
         return {
             "appearance_mode": self.mode,
             "qt_window": bytes(self.window.saveGeometry()).hex(),
-            "qt_sidebar_width": self.window.splitter.sizes()[0],
+            "qt_sidebar_width": (
+                self.window.splitter.sizes()[0]
+                if self.window.splitter.orientation() == Qt.Horizontal
+                else self.sidebar_width
+            ),
             # Keep the user's choice when saving on a desktop without a tray.
             "qt_close_to_tray": tray.isChecked() if tray.isEnabled() else self.tray_requested,
         }

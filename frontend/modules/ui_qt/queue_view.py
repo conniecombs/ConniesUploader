@@ -8,7 +8,15 @@ from dataclasses import dataclass, field
 from os.path import basename
 from uuid import uuid4
 
-from PySide6.QtCore import QAbstractItemModel, QMimeData, QModelIndex, QSize, Qt, Signal
+from PySide6.QtCore import (
+    QAbstractItemModel,
+    QMetaMethod,
+    QMimeData,
+    QModelIndex,
+    QSize,
+    Qt,
+    Signal,
+)
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
     QAbstractItemView,
@@ -41,6 +49,7 @@ class QueueGroup:
     cover_selection_manual: bool = False
     selected_template: str = ""
     selected_thread: str = ""
+    loose_files: bool = False
 
     def cover_filepaths(self) -> list[str]:
         return [path for path in self.files if path in self.cover_files]
@@ -70,6 +79,16 @@ class _QueueModel(QAbstractItemModel):
     headers = ("Cover · Image", "Progress", "Status")
     drag_type = "application/x-conniesuploader-queue"
     edited = Signal()
+
+    # Qt asks for flags repeatedly while laying out an expanded tree. Reuse
+    # the flag sets, but choose between them using the current queue state.
+    _base = Qt.ItemIsEnabled | Qt.ItemIsSelectable
+    _batch = _base | Qt.ItemIsDragEnabled | Qt.ItemIsDropEnabled
+    _title = _batch | Qt.ItemIsEditable
+    _image = _base | Qt.ItemNeverHasChildren
+    _cover = _image | Qt.ItemIsUserCheckable
+    _pending_image = _image | Qt.ItemIsDragEnabled
+    _pending_cover = _cover | Qt.ItemIsDragEnabled
 
     def __init__(self, parent):
         super().__init__(parent)
@@ -118,21 +137,19 @@ class _QueueModel(QAbstractItemModel):
     def flags(self, index):
         if not index.isValid():
             return Qt.NoItemFlags if self.busy else Qt.ItemIsDropEnabled
-        flags = Qt.ItemIsEnabled | Qt.ItemIsSelectable
+        batch_id = index.internalId()
+        if not batch_id:
+            if self.busy or not self.groups[index.row()].pending:
+                return self._base
+            return self._title if index.column() == 0 else self._batch
         if self.busy:
-            return flags
-        if not index.internalId():
-            if self.groups[index.row()].pending:
-                flags |= Qt.ItemIsDragEnabled | Qt.ItemIsDropEnabled
-                if index.column() == 0:
-                    flags |= Qt.ItemIsEditable
-            return flags
-        group = self.groups[self.positions[index.internalId()]]
+            return self._image
+        group = self.groups[self.positions[batch_id]]
         if group.pending:
-            flags |= Qt.ItemIsDragEnabled
+            return self._pending_cover if index.column() == 0 else self._pending_image
         if index.column() == 0 and group.batch[group.files[index.row()]].state not in IN_FLIGHT:
-            flags |= Qt.ItemIsUserCheckable
-        return flags
+            return self._cover
+        return self._image
 
     def supportedDropActions(self):
         return Qt.MoveAction
@@ -389,21 +406,49 @@ class _QueueModel(QAbstractItemModel):
                 return "Cancelled" if item.state == "cancelled" else "Waiting"
         return None
 
-    def add_group(self, title, paths, thumbnails, cover_count):
-        files = list(dict.fromkeys(p for p in paths if p not in self.rows))
-        if not files:
-            return None
-        number = len(self.groups)
-        group = QueueGroup(title, files)
-        group.auto_select_covers(cover_count)
-        for pos, path in enumerate(files):
+    def append_files(self, group, paths, cover_count):
+        """Append to a pending batch without replacing its heading or existing rows."""
+        number = self.positions.get(id(group))
+        if number is None or not group.pending:
+            return []
+        fresh = list(dict.fromkeys(path for path in paths if path not in self.rows))
+        if not fresh:
+            return []
+        first = len(group.files)
+        self.beginInsertRows(self.index(number, 0), first, first + len(fresh) - 1)
+        group.files.extend(fresh)
+        for pos, path in enumerate(fresh, first):
             group.batch.add(path)
-            self.rows[path] = _Row(number, pos, self._preview(thumbnails.get(path)))
-        self.beginInsertRows(QModelIndex(), number, number)
-        self.groups.append(group)
-        self.positions[id(group)] = number
+            self.rows[path] = _Row(number, pos, None)
+        group.auto_select_covers(cover_count)
         self.endInsertRows()
-        return group
+        self.refresh(number)
+        self.edited.emit()
+        return fresh
+
+    def add_groups(self, batches, thumbnails, cover_count):
+        first = len(self.groups)
+        added = []
+        rows = {}
+        for title, paths in batches:
+            files = list(dict.fromkeys(p for p in paths if p not in self.rows and p not in rows))
+            if not files:
+                continue
+            number = first + len(added)
+            group = QueueGroup(title, files)
+            group.auto_select_covers(cover_count)
+            for pos, path in enumerate(files):
+                group.batch.add(path)
+                rows[path] = _Row(number, pos, self._preview(thumbnails.get(path)))
+            added.append(group)
+        if not added:
+            return []
+        self.beginInsertRows(QModelIndex(), first, first + len(added) - 1)
+        self.rows.update(rows)
+        self.groups.extend(added)
+        self.positions.update((id(group), i) for i, group in enumerate(added, first))
+        self.endInsertRows()
+        return added
 
     @staticmethod
     def _preview(data):
@@ -595,6 +640,7 @@ class _QueueDelegate(QStyledItemDelegate):
 
 class QueueView(QTreeView):
     files_dropped = Signal(list)
+    files_dropped_on_batch = Signal(list, object)
     queue_changed = Signal()
     retry_requested = Signal(list)
     remove_requested = Signal()
@@ -635,6 +681,10 @@ class QueueView(QTreeView):
             self.setColumnWidth(1, 100 if compact else 170)
             self.setColumnWidth(2, 145 if compact else 220)
 
+    def has_handler(self, signal):
+        # The standalone benchmark omits several main-window actions.
+        return self.isSignalConnected(QMetaMethod.fromSignal(signal))
+
     def _external_drag(self, event, *, drop=False):
         if self.queue.busy:
             event.ignore()
@@ -647,6 +697,13 @@ class QueueView(QTreeView):
             event.setDropAction(Qt.CopyAction)
             event.accept()
             if drop:
+                index = self.indexAt(event.position().toPoint())
+                if index.isValid() and self.has_handler(self.files_dropped_on_batch):
+                    heading = index.parent() if index.internalId() else index
+                    group = self.queue.groups[heading.row()]
+                    if group.pending:
+                        self.files_dropped_on_batch.emit(paths, group)
+                        return True
                 self.files_dropped.emit(paths)
         else:
             event.ignore()
@@ -699,11 +756,18 @@ class QueueView(QTreeView):
     def add_group(
         self, title: str, paths: list[str], thumbnails: dict[str, bytes], cover_count: int = 0
     ) -> QueueGroup | None:
-        group = self.queue.add_group(title, paths, thumbnails, cover_count)
-        if group is not None:
-            self.expand(self.queue.index(len(self.queue.groups) - 1, 0))
+        groups = self.add_groups([(title, paths)], thumbnails, cover_count)
+        return groups[0] if groups else None
+
+    def add_groups(self, batches, thumbnails, cover_count=0) -> list[QueueGroup]:
+        """Insert a block of headings with one model change and one summary refresh."""
+        first = len(self.queue.groups)
+        added = self.queue.add_groups(batches, thumbnails, cover_count)
+        if added:
+            for i in range(first, first + len(added)):
+                self.expand(self.queue.index(i, 0))
             self.queue_changed.emit()
-        return group
+        return added
 
     def update_thumbnails(self, group: QueueGroup, thumbnails: dict[str, QImage | bytes]):
         """Apply a worker's preview batch only to the matching import."""

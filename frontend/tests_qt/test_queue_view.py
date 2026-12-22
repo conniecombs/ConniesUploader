@@ -30,6 +30,33 @@ def select(view, *indexes):
         selection.select(index, QItemSelectionModel.Select | QItemSelectionModel.Rows)
 
 
+def test_flags_follow_busy_and_per_image_status_without_changing_display(view):
+    view.add_group("Album", ["a", "b"], {})
+    model = view.model()
+    album = model.index(0, 0)
+    first = model.index(0, 0, album)
+    second = model.index(1, 0, album)
+    status = model.index(0, 2, album)
+    assert album.flags() & Qt.ItemIsEditable
+    assert not album.flags() & Qt.ItemNeverHasChildren
+    assert first.flags() & Qt.ItemNeverHasChildren
+    assert first.flags() & Qt.ItemIsDragEnabled
+    assert first.flags() & Qt.ItemIsUserCheckable
+    assert not status.flags() & Qt.ItemIsUserCheckable
+    view.set_busy(True)
+    assert not album.flags() & (Qt.ItemIsEditable | Qt.ItemIsDropEnabled)
+    assert not first.flags() & (Qt.ItemIsUserCheckable | Qt.ItemIsDragEnabled)
+    assert first.flags() & Qt.ItemIsSelectable
+    view.start()
+    view.set_busy(False)
+    view.apply_events([("status", "a", "Failed")])
+    assert first.flags() & Qt.ItemIsUserCheckable
+    assert not second.flags() & Qt.ItemIsUserCheckable
+    assert not first.flags() & Qt.ItemIsDragEnabled
+    assert not album.flags() & Qt.ItemIsEditable
+    assert first.data() == "a"
+
+
 def test_cover_order_manual_overrides_and_upload_snapshot(view):
     first = view.add_group("Album", ["a", "b", "a", "c"], {}, cover_count=1)
     assert view.add_group("Duplicates", ["a"], {}) is None
@@ -50,6 +77,32 @@ def test_cover_order_manual_overrides_and_upload_snapshot(view):
     assert snapshot.gallery_id == "original" and first.gallery_id == "prepared"
     assert view.set_covers(False) == 2 and not first.cover_filepaths()
     assert snapshot.files == ["a", "b", "c"] and snapshot.cover_files == ["a", "c"]
+
+
+def test_bulk_append_keeps_collapsed_groups_selection_and_row_identity(view):
+    view.add_group("Before", ["old"], {})
+    model = view.model()
+    first = model.index(0, 0)
+    view.collapse(first)
+    view.setCurrentIndex(first)
+    original = QPersistentModelIndex(first)
+    updates = []
+    view.queue_changed.connect(lambda: updates.append(view.paths()))
+    groups = view.add_groups(
+        [("One", ["a", "a", "old"]), ("Duplicate", ["a"]), ("Two", ["b", "c"])], {}, 1
+    )
+    assert [group.title for group in groups] == ["One", "Two"]
+    assert updates == [["old", "a", "b", "c"]]
+    assert original == view.currentIndex() and not view.isExpanded(first)
+    for i, path in enumerate(("a", "b"), start=1):
+        heading = model.index(i, 0)
+        assert (
+            view.isExpanded(heading)
+            and model.index(0, 0, heading).data(Qt.CheckStateRole) == Qt.Checked
+        )
+        assert groups[i - 1].cover_filepaths() == [path]
+    assert not view.add_groups([("Repeated", ["old", "b"])], {})
+    assert len(updates) == 1
 
 
 def test_covers_move_with_files_and_busy_blocks_edits(view):

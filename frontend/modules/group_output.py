@@ -129,6 +129,7 @@ def render_output(
     thread_name: str = "",
     thread_id: str = "",
     upload_date: str | None = None,
+    preview_image_count: int | None = None,
 ) -> RenderedGroup:
     """Render a completed batch, or use prepared image triples for previews and Tk rows."""
     service_id = config.normalize_service_id(settings.get("service", ""))
@@ -164,7 +165,8 @@ def render_output(
         "thumb_size": thumbnail_size_for_service(service_id, settings),
         "batch_name": batch_name,
         "folder_size": file_handler.format_file_collection_size(group.files),
-        "image_count": len(images),
+        # A capped preview must use the same image_count conditions as the full batch.
+        "image_count": len(images) if preview_image_count is None else preview_image_count,
         "service": service_id,
         "thread_name": thread_name,
         "thread_id": thread_id,

@@ -51,6 +51,75 @@ def test_import_deduplication_order_previews_and_preferences(window, tmp_path, q
     assert window.store.save.call_args.args[0]["qt_output_directory"] == str(tmp_path / "output")
 
 
+def test_separate_file_import_coalesces_changes_and_preserves_previews(window, tmp_path, qtbot):
+    paths = [image(tmp_path, f"item{i}.png") for i in range(300)]
+    window.separate.setChecked(True)
+    updates = []
+    window.view.queue_changed.connect(lambda: updates.append(len(window.view.groups)))
+    window.import_paths([*reversed(paths), *paths[:2]])
+    qtbot.waitUntil(lambda: not window.imports.busy, timeout=10000)
+    assert len(updates) < 10 and updates[-1] == 300
+    assert window.view.paths() == paths
+    assert all(row.preview is not None for row in window.view.queue.rows.values())
+    assert "Duplicates skipped: 2" in window.feedback.imports.toPlainText()
+    assert window.upload.isEnabled() and window.uploads.manager is None
+
+
+def test_loose_imports_extend_only_the_pending_loose_batch(window, tmp_path, qtbot):
+    a, b, c = [image(tmp_path, f"{name}.png") for name in "abc"]
+    folder = image(tmp_path, "Miscellaneous/folder.png")
+    window.separate.setChecked(False)
+    window.import_paths([str(Path(folder).parent), a])
+    qtbot.waitUntil(lambda: not window.imports.busy)
+    album, loose = window.view.groups
+    window.import_paths([a, b])
+    qtbot.waitUntil(lambda: not window.imports.busy)
+    assert window.view.groups == [album, loose]
+    assert album.files == [folder] and loose.files == loose.batch.pending() == [a, b]
+    assert window.view.queue.rows[b].preview is not None
+    assert "Images added: 1" in window.feedback.imports.toPlainText()
+    assert "Duplicates skipped: 1" in window.feedback.imports.toPlainText()
+    window.start()
+    for path in (folder, a, b):
+        window.uploads.manager.finish(path)
+    qtbot.waitUntil(lambda: not window.uploads.busy)
+    window.import_paths([c])
+    qtbot.waitUntil(lambda: not window.imports.busy)
+    assert loose.files == [a, b] and window.view.groups[-1].files == [c]
+
+
+def test_external_drop_extends_pending_batch_and_keeps_choices(window, tmp_path, qtbot):
+    from PySide6.QtCore import QMimeData, QPointF, Qt, QUrl
+    from PySide6.QtGui import QDragEnterEvent, QDropEvent
+    from PySide6.QtWidgets import QApplication
+
+    a = image(tmp_path, "a.png")
+    b = image(tmp_path, "folder/b.png")
+    c = image(tmp_path, "c.png")
+    view = window.view
+    group = view.add_group("Album", [a], {})
+    group.selected_template = "Custom"
+    view.queue.set_covers([a], True)
+    window.separate.setChecked(True)
+    model = view.model()
+    index = model.index(0, 0, model.index(0, 0))
+    view.setCurrentIndex(index)
+    data = QMimeData()
+    data.setUrls([QUrl.fromLocalFile(p) for p in (str(Path(b).parent), c, a)])
+    point = QPointF(view.visualRect(index).center())
+    for kind in (QDragEnterEvent, QDropEvent):
+        event = kind(point, Qt.CopyAction | Qt.MoveAction, data, Qt.LeftButton, Qt.NoModifier)
+        QApplication.sendEvent(view.viewport(), event)
+        assert event.isAccepted() and event.dropAction() == Qt.CopyAction
+    qtbot.waitUntil(lambda: not window.imports.busy)
+    assert view.groups == [group] and group.files == group.batch.pending() == [a, b, c]
+    assert view.selected_paths() == [a] and group.cover_filepaths() == [a]
+    assert group.selected_template == "Custom"
+    assert "Images added: 2" in window.feedback.imports.toPlainText()
+    assert "Duplicates skipped: 1" in window.feedback.imports.toPlainText()
+    assert all(view.queue.rows[p].preview is not None for p in (b, c))
+
+
 def test_clear_discards_queued_results_and_late_events_for_reused_file(window, tmp_path, qtbot):
     path = image(tmp_path, "same.png")
     window.view.add_group("Original", [path], {})

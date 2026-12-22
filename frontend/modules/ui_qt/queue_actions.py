@@ -7,12 +7,13 @@ from functools import partial
 from os.path import basename, getmtime
 from pathlib import Path
 
-from PySide6.QtCore import QItemSelectionModel, QMetaMethod, QObject, Qt, QUrl, Slot
+from PySide6.QtCore import QItemSelectionModel, QObject, Qt, QUrl, Slot
 from PySide6.QtGui import QContextMenuEvent, QDesktopServices, QShortcut
-from PySide6.QtWidgets import QApplication, QMenu
+from PySide6.QtWidgets import QMenu
 
 from modules.config import natural_sort_key
 
+from .feedback import copy_text
 from .tasks import Task
 
 _MOVES = (
@@ -163,8 +164,12 @@ class QueueActions(QObject):
             if len(errors) == 1
             else "\n".join(f"{basename(path)}: {reason}" for path, reason in errors)
         )
-        QApplication.clipboard().setText(text)
-        self.view.activity.emit("Copied upload error details.")
+        copied = copy_text(text)
+        self.view.activity.emit(
+            "Copied upload error details."
+            if copied
+            else "Clipboard unavailable. Try Copy error again."
+        )
 
     def _open_folder(self, path):
         folder = Path(path).absolute().parent
@@ -191,10 +196,6 @@ class QueueActions(QObject):
         menu.popup(pos)
         event.accept()
 
-    def _connected(self, signal):
-        # The standalone benchmark has no batch editor or upload controller.
-        return self.view.isSignalConnected(QMetaMethod.fromSignal(signal))
-
     def menu(self):
         menu = QMenu(self.view)
         paths = self.view.selected_paths()
@@ -202,7 +203,7 @@ class QueueActions(QObject):
         editable = not self.model.busy and bool(groups)
         pending = editable and all(g.pending for g in groups)
 
-        if self._connected(self.view.options_requested):
+        if self.view.has_handler(self.view.options_requested):
             menu.addAction("Batch options…", self.view.options_requested.emit).setEnabled(editable)
         menu.addAction("Rename batch\tF2", self.rename).setEnabled(
             pending and len(self.view.affected_groups()) == 1
@@ -231,13 +232,13 @@ class QueueActions(QObject):
                 unsuccessful.append(path)
             if item.error:
                 errors.append((path, item.error))
-        if unsuccessful and self._connected(self.view.retry_requested):
+        if unsuccessful and self.view.has_handler(self.view.retry_requested):
             label = "Retry image" if len(unsuccessful) == 1 else f"Retry {len(unsuccessful)} images"
             menu.addAction(label, partial(self._retry, unsuccessful)).setEnabled(editable)
         if errors:
             label = "Copy error" if len(errors) == 1 else "Copy errors"
             menu.addAction(label, partial(self._copy_errors, errors))
-        if self._connected(self.view.remove_requested):
+        if self.view.has_handler(self.view.remove_requested):
             if paths:
                 label = "Remove image" if len(paths) == 1 else f"Remove {len(paths)} images"
             else:

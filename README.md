@@ -345,7 +345,9 @@ Qt's **Tools** menu includes template editing, gallery management, ViperGirls
 posting, scheduled posts and diagnostics. **Run scheduled posts** is off
 each time Qt opens. Enable it in only one running instance. Tk continues
 to run the scheduler automatically. See [Qt preview scope and testing](docs/guides/QT_PREVIEW.md)
-for settings, supported workflows and optional packaging.
+for settings, supported workflows and optional packaging. The
+[local beta audit](docs/benchmarks/QT_BETA.md) tracks readiness for the
+planned Qt-only 4.0.0 migration.
 
 ## Usage
 

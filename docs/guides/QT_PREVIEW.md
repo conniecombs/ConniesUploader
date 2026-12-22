@@ -1,7 +1,7 @@
 # Using the optional Qt upload window
 
-Tk is the default. The optional Qt uploader is undergoing
-[Stage 4 compatibility checks](../benchmarks/QT_STAGE_4.md).
+Tk is the default for the [local beta](../benchmarks/QT_BETA.md).
+Version 4.0.0 is planned as the first Qt-only version.
 Both interfaces share settings, templates,
 credentials, saved galleries, forum targets, history and scheduled posts.
 **Uploads, gallery changes and forum posts affect real services.**
@@ -37,7 +37,32 @@ On Windows, launch `dist\ConniesUploader.exe` normally for Tk or run
 `dist\ConniesUploader.exe --ui qt` for the new window. The opt-in package
 includes both toolkits and is larger. Check Qt runtime dependencies and
 distribution terms before shipping it. On Linux the Qt X11 plugin may
-require `libxcb-cursor0`. The supported desktop matrix remains under review.
+require `libxcb-cursor0`. Under WSL, keep the executable and temporary
+directory on the Linux filesystem. Extracting a single-file package to a
+Windows mount can slow startup considerably.
+
+## Build a local beta
+
+After installing the Qt requirements, run this from the repository root
+with Go available. Choose a fresh destination for each build.
+
+```console
+python scripts/maintenance/package_app.py --beta-dir build/local-beta
+```
+
+The command builds for the current system. It checks the embedded engine,
+both launch paths, all six host plugins and a native Qt display driver.
+It leaves the standard executable in `dist` alone. The new directory contains
+a runnable folder, a ZIP on Windows or tar.gz on Unix, and an archive
+checksum. The folder includes launchers for both interfaces, a quick
+start guide, file checksums and a build report identifying the executable.
+
+Extract the archive into a writable directory. Run `Start Qt.cmd` on
+Windows or `./start-qt.sh` on Unix. To return to Tk, use **File → Exit**
+and run `Start Tk.cmd` or `./start-tk.sh`. The launchers select the UI
+for one session. Exit any other copy, including tray instances, first.
+These are private test builds. Keep distribution and release review
+separate from local testing.
 
 ## Upload workflow
 
@@ -45,6 +70,10 @@ require `libxcb-cursor0`. The supported desktop matrix remains under review.
    gallery settings. **Host credentials** edits the same system keyring as
    Tk. Anonymous Imgur uploads still require a client ID.
 2. Choose the folder grouping mode, then add or drop files and folders.
+   Drop onto a pending heading or image to append to that batch. Drop on
+   empty space for normal grouping. Unless you choose separate batches,
+   loose files join the pending **Miscellaneous** batch. Renaming the
+   batch or starting an upload keeps later imports separate.
    Scanning runs in the background. Start and Retry stay disabled through
    import. **Stop** keeps rows already added. During active work, **Clear
    list** asks before stopping work and removing all batches. Once cleared,
@@ -62,11 +91,13 @@ require `libxcb-cursor0`. The supported desktop matrix remains under review.
    order. If automatic copying fails, use **Copy output** again. **Open**
    shows the output directory. If saving fails, **Save output again** resumes
    incomplete writes without repeating the upload. Choose another folder
-   if the original output could not be written. Keep the window open until
+   if the original output or just the links file could not be written.
+   Previously saved files stay in place. Keep the window open until
    outstanding saves finish.
 6. **Save preferences** writes shared settings and Qt folder choices.
    Qt also remembers **Upload without signing in** separately for each
-   supported host. Avoid saving conflicting settings from two instances.
+   supported host. ImageBam's **Save Links.txt** option is shared with Tk.
+   Avoid saving conflicting settings from two instances.
    Close to tray is opt-in and appears disabled when unavailable. The tray's
    **Scheduled posts** command opens the queue without starting the scheduler.
 
@@ -77,6 +108,8 @@ editor**. Search, edit, duplicate, rename, reset, import or export templates.
 The preview displays common formatting and uses cached thumbnails or
 example images. Check **Generated text** for the markup. Live previews
 use simulated links, up to 12 images and at most two nested loops.
+For a larger batch, `#image_count#` counts the entire batch, while
+`#folder_size#` reflects the sample.
 The actual upload renders all images in each batch.
 
 Select a batch heading or any of its files, then choose **Batch options**
@@ -91,6 +124,11 @@ galleries. Select pending batches before opening the manager to assign a
 gallery to those batches. **Use as default** fills the host field.
 Manual choices turn off automatic galleries. Clear assignments before
 switching hosts or turning automatic galleries back on.
+
+If Tk saved a Vipr gallery name without an ID, Qt keeps the name and
+blocks uploads that would use that unmatched destination. Select the
+gallery again, enter its ID or choose **Clear unmatched gallery**.
+An explicit batch assignment takes precedence over the default.
 
 | Host | Available operations |
 | --- | --- |
@@ -108,6 +146,9 @@ destination fields in the main window.
 1. Open **Tools → ViperGirls tools** to save or test credentials and manage
    target threads. Saving a target can contact the forum to look up its
    title. You can also search, edit, import and export targets.
+   Removing or renaming a selected target, or replacing its thread ID,
+   resets affected batches to **Do not post**. Select the new destination
+   explicitly in **Batch options**.
 2. New batches default to **Do not post**. To publish automatically, select
    a thread in **Batch options** and check the sample text. **Start upload**
    and **Retry failed** ask for confirmation before sending any files
@@ -136,7 +177,9 @@ scheduler at a time to avoid duplicate posts.
 
 After a settings or template read problem, open **File recovery details**
 in the status bar for the affected file, any backup and the error. Preserve
-the original before saving if no backup was made. **Tools → Diagnostics**
+the original before saving if no backup was made. Qt asks before replacing
+unreadable settings when no backup was created. Use **Open folder** or
+**Open backup** where available. **Tools → Diagnostics**
 shows the exact report available for copying or exporting. It includes
 runtime versions and queue counts and excludes activity text, paths,
 credentials, gallery identifiers and post bodies.
@@ -152,15 +195,22 @@ changes the local title and leaves existing gallery assignments intact.
 Use **View** to reopen hidden reports or reset the layout.
 Progress estimates and results refer to the current run, including retries.
 
+Use **F6** to move between the queue, reports and settings. **Shift+F6**
+goes back. **Alt+D** focuses folder grouping, **Alt+M** the default
+template and **Alt+O** the output folder. In narrow windows the settings
+move above the queue and the buttons wrap. The window scrolls to keep the
+focused control visible.
+
 Right-click rows for sorting, reordering and retry actions. Use **C** to
-toggle covers and **Ctrl+Up/Down** to move a pending selection. **Alt+M**
-focuses the default output template. Choose
+toggle covers and **Ctrl+Up/Down** to move a pending selection. Choose
 **View → Appearance** for system, light or dark mode. **Save preferences**
 also saves window placement, sidebar width and the close-to-tray choice.
 
 On Windows, **Tools → Windows Explorer shortcut** installs or removes
 a separate folder command for your account after confirmation. It opens
 the selected folder in Qt. Uploading still requires **Start upload**.
+If the Windows taskbar is unavailable when you close the window, Qt
+uses normal close handling so the uploader stays accessible.
 Cross-platform desktop and packaged checks remain in progress.
 
 ## Implementation and verification

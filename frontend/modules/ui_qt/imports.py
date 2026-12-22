@@ -26,7 +26,7 @@ def preview(path) -> QImage | None:
 
 
 class Importer(QObject):
-    _rows = Signal(object, str, list)
+    _rows = Signal(object, object)
     _previews = Signal(object, str, dict)
     _finished = Signal(object, list, int)
     report = Signal(str, bool)
@@ -48,10 +48,11 @@ class Importer(QObject):
     def busy(self):
         return self.token is not None
 
-    def start(self, paths, *, mode, separate, previews, covers):
+    def start(self, paths, *, mode, separate, previews, covers, target=None):
         if self.busy or not paths:
             return
         self.covers = covers
+        self.target = target
         self.count = 0
         self.batches = 0
         self.token = token = Event()
@@ -67,11 +68,16 @@ class Importer(QObject):
                 issues.extend(scan["rejected_details"])
                 issues.extend(f"No images in {name}" for name in scan["empty_folders"])
                 groups = scan["folder_batches"]
-                if separate:
+                if target is not None:
+                    files = [path for _, batch in groups for path in batch]
+                    groups = [(None, files + scan["misc_files"])]
+                elif separate:
                     groups.extend((os.path.basename(p), [p]) for p in scan["misc_files"])
                 elif scan["misc_files"]:
-                    groups.append(("Miscellaneous", scan["misc_files"]))
+                    # A folder literally named "Miscellaneous" is a distinct batch.
+                    groups.append((None, scan["misc_files"]))
                 preview_groups = []
+                block = []
                 for title, files in groups:
                     if token.is_set():
                         return
@@ -80,9 +86,17 @@ class Importer(QObject):
                     if not fresh:
                         continue
                     known.update(fresh)
-                    self._rows.emit(token, title, fresh)
+                    # Separate-file mode can create thousands of headings.
+                    # Send bounded blocks rather than refreshing the entire
+                    # window for each one, with Stop still able to interrupt.
+                    block.append((title, fresh))
+                    if len(block) == 256:
+                        self._rows.emit(token, block)
+                        block = []
                     if previews:
                         preview_groups.append(fresh)
+                if block:
+                    self._rows.emit(token, block)
                 # A bad decoder or unreadable preview must never truncate the queue.
                 for fresh in preview_groups:
                     for offset in range(0, len(fresh), 24):
@@ -106,11 +120,40 @@ class Importer(QObject):
 
         self.pool.start(work)
 
-    def _add(self, token, title, paths):
-        if token is self.token:
-            self.groups[paths[0]] = self.view.add_group(title, paths, {}, self.covers)
-            self.count += len(paths)
+    def _add(self, token, batches):
+        if token is not self.token:
+            return
+        # The optional final entry is a loose-file selection or a targeted drop.
+        paths = []
+        if batches[-1][0] is None:
+            batches, paths = batches[:-1], batches[-1][1]
+        added = self.view.add_groups(batches, {}, self.covers)
+        if token is not self.token:
+            return
+        for group in added:
+            self.groups[group.files[0]] = group
+            self.count += len(group.files)
             self.batches += 1
+        if paths:
+            group = self.target or next(
+                (
+                    g
+                    for g in self.view.groups
+                    if g.loose_files and g.title == "Miscellaneous" and g.pending
+                ),
+                None,
+            )
+            if group is None:
+                group = self.view.add_group("Miscellaneous", paths, {}, self.covers)
+                if group is None:
+                    return
+                group.loose_files = True
+            else:
+                paths = self.view.queue.append_files(group, paths, self.covers)
+            if token is self.token and paths:
+                self.groups[paths[0]] = group
+                self.count += len(paths)
+                self.batches += 1
 
     def _apply(self, token, key, images):
         if token is self.token and (group := self.groups.get(key)):
@@ -140,6 +183,7 @@ class Importer(QObject):
                 self.activity.emit(summary)
                 self.report.emit(summary, True)
             self.groups.clear()
+            self.target = None
             self.view.set_busy(False)
             self.changed.emit()
 

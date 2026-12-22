@@ -5,7 +5,7 @@
 
 from pathlib import Path
 
-from PySide6.QtCore import Qt, QUrl, Slot
+from PySide6.QtCore import Qt, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (
     QApplication,
@@ -56,6 +56,8 @@ def _refresh_titles(task, snapshot, names):
 
 class ViperToolsDialog(QDialog):
     """Apply async title lookups to the original snapshot through the shared store."""
+
+    destinations_removed = Signal(object)
 
     def __init__(self, credentials, parent=None, *, scheduling=False):
         super().__init__(parent)
@@ -255,12 +257,26 @@ class ViperToolsDialog(QDialog):
 
     def reload(self):
         try:
-            self.targets = viper_storage.load_saved_threads(strict=True)
+            targets = viper_storage.load_saved_threads(strict=True)
         except (ValueError, OSError) as exc:
             self.status.setText(str(exc))
+            self._actions()
         else:
             self.status.clear()
+            self._set_targets(targets)
+
+    def _set_targets(self, targets):
+        # Batches refer to names. Reusing a name for a different thread
+        # must not redirect an existing selection to that thread.
+        removed = {
+            name
+            for name, record in self.targets.items()
+            if name not in targets or record["thread_id"] != targets[name]["thread_id"]
+        }
+        self.targets = targets
         self._populate()
+        if removed:
+            self.destinations_removed.emit(removed)
 
     def _populate(self):
         self.rows.clear()
@@ -365,11 +381,11 @@ class ViperToolsDialog(QDialog):
 
     def _commit(self, updated):
         try:
-            self.targets = viper_storage.merge_saved_threads(self.targets, updated)
+            targets = viper_storage.merge_saved_threads(self.targets, updated)
         except (OSError, ValueError) as exc:
             self.status.setText(f"Could not save targets. {exc}")
             return False
-        self._populate()
+        self._set_targets(targets)
         return True
 
     def refresh_names(self):

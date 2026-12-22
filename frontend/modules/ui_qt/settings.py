@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QFormLayout,
     QLineEdit,
+    QPushButton,
     QSpinBox,
     QStackedWidget,
     QWidget,
@@ -82,6 +83,7 @@ class HostSettings(QWidget):
     def __init__(self, settings: dict, parent=None):
         super().__init__(parent)
         self._saved = deepcopy(settings)
+        self._unmatched_vipr_name = ""
         for key in _CREDENTIAL_KEYS | {"api_key"}:
             self._saved.pop(key, None)
         self._plugins = PluginManager()
@@ -161,8 +163,9 @@ class HostSettings(QWidget):
                     self._saved["vipr_gal_id"] = record["id"]
                 else:
                     values["vipr_gal_id"] = ""
-        if service == "imagebam.com":
-            schema.append({"type": "checkbox", "key": "save_links", "label": "Save Links.txt"})
+                    name = str(values.get("vipr_gallery_name") or "").strip()
+                    if name and name != "None":
+                        self._unmatched_vipr_name = name
         for field, label in _fields(schema):
             key = field["key"]
             control = _control(field, values.get(key, field.get("default")))
@@ -176,6 +179,23 @@ class HostSettings(QWidget):
                     control.currentIndexChanged.connect(self.changed)
                 else:
                     control.textChanged.connect(self.changed)
+        if service == "vipr.im" and self._unmatched_vipr_name:
+            # A Tk dropdown selection can be saved before its first refresh.
+            # Keep the name until the user replaces or dismisses it.
+            gallery = controls["vipr_gal_id"]
+            gallery.setPlaceholderText(f"Unmatched gallery: {self._unmatched_vipr_name}")
+            clear = QPushButton("Clear unmatched gallery")
+            form.addRow(clear)
+
+            def forget_name():
+                if self._unmatched_vipr_name:
+                    self._unmatched_vipr_name = ""
+                    gallery.setPlaceholderText("")
+                    clear.hide()
+                    self.changed.emit()
+
+            clear.clicked.connect(forget_name)
+            gallery.textChanged.connect(forget_name)
         return page
 
     @property
@@ -291,7 +311,7 @@ class HostSettings(QWidget):
         service = cfg["service"]
         vipr_id = cfg.get("vipr_gal_id", "")
         if not vipr_id or vipr_id != self._saved.get("vipr_gal_id"):
-            cfg["vipr_gallery_name"] = vipr_id or "None"
+            cfg["vipr_gallery_name"] = vipr_id or self._unmatched_vipr_name or "None"
         # A saved gallery's private upload hash belongs only to its matching ID.
         selections = cfg.get("selected_gallery_by_service")
         if isinstance(selections, dict):

@@ -99,11 +99,13 @@ class _Preview(QTextBrowser):
         if data and data[0]:
             files, title, size, covers = data[:4]
             thumbnails = data[4] if len(data) > 4 else {}
+            image_count = len(files)
             files = files[:PREVIEW_LIMIT]
             folder_size = format_file_collection_size(files)
             size = str(size).split("x")[0]
         else:
             files, title, size, covers = range(3), "Example batch", "200", 1
+            image_count = len(files)
             thumbnails = {}
             folder_size = "3 MB"
         for index, path in enumerate(files, 1):
@@ -115,6 +117,7 @@ class _Preview(QTextBrowser):
             self.images.append(urls)
         self.context = dict(
             batch_name=title,
+            image_count=image_count,
             gallery_link="https://preview.invalid/gallery",
             gallery_name=title,
             gallery_id="PREV_123",

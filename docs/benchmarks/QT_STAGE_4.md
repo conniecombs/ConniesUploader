@@ -72,6 +72,72 @@ cases. Partial timings cover only the rows loaded before the guard stopped
 the run. Qt preserved every link and batch order. The 20-batch Qt import
 exceeded the 50 ms p95 input-delay target by 1.77 ms.
 
+## Stabilization pass
+
+On December 21, 2026, the follow-up to `15a9b59` kept Tk as the default.
+The Windows benchmark below compares the original checkout and the revised
+queue in the same session. Each entry is the median of three fresh processes.
+Qt now reuses the row flags needed for layout. The importer adds up to
+256 batch headings per update so separate-file imports refresh the window
+less often.
+
+| Files / batches | Previous import p95 | Revised import p95 | Revised replay p95 |
+| --- | ---: | ---: | ---: |
+| 1,000 / 1 | 61.35 ms | 43.97 ms | 0.65 ms |
+| 1,000 / 20 | 62.73 ms | 46.09 ms | 0.59 ms |
+
+All six revised runs loaded every row, preserved link order and met the
+50 ms input-delay target. The slowest import p95 was 46.37 ms.
+In a separate production-window check, 1,000 generated JPEGs each formed
+their own batch. With previews off, the longest delay observed by a 5 ms
+event-loop probe fell from 201–206 ms to 6–8 ms over two runs per version.
+With previews on, all 1,000 thumbnails appeared in both the single-file
+batch and 20-folder cases.
+
+### Desktop and settings
+
+- Windows passed 1,600 standard tests, 194 Qt tests and 31 comparison and
+  maintenance tests. Ubuntu under WSL2 passed 191 Qt tests and skipped the
+  three Windows API checks. The layout tests also passed at 150% scale
+  on Windows. They cover keyboard focus after resizing, wrapped controls
+  and switching between stacked and side-by-side panes.
+- Shared settings tests exercised the Qt controls, Tk settings logic and
+  disk persistence. They covered legacy fields, per-host aliases,
+  ImageBam link files and manual Vipr IDs. Qt requires an explicit choice
+  when a batch would use a Vipr name without a matching gallery ID.
+- A private Windows registry hive exercised Explorer registration, removal
+  and rollback. Windows parsed quoted Unicode and network paths for both
+  launchers. The tray guard checks for the Windows taskbar before hiding
+  the window. No command was installed in the user's Explorer menu.
+- On a private X11 display, a separate Tk process read the exact multiline
+  Unicode output copied from Qt. A second application dragged a folder
+  and a duplicate image into the queue. Qt requested a copy, kept both
+  originals and imported each image once. The source had to stay open
+  during the X11 transfer. Exiting immediately after the drag left the
+  queue empty.
+
+### Packaged checks
+
+The rebuilt Windows executable (55.88 MiB) opened Tk by default on an
+isolated desktop. The Qt command opened a single window, scanned a folder
+containing one image and exited cleanly. The harness stopped the isolated
+Tk instance after it closed to the tray.
+
+The earlier Linux startup delay depended on storage. Using the same
+Stage 4 one-file Qt probe under WSLg, startup took 28.72 s with the
+executable and temporary profile on the Windows mount. Moving the profile,
+including the extraction directory, to a Linux tmpfs reduced that to
+3.77 s. Moving both there gave a median of 1.09 s across three runs.
+The rebuilt probe on tmpfs started in 1.13, 1.08 and 1.06 s and passed
+all three loopback uploads, output and history checks. These timings
+measure memory-backed storage under WSL2. Native Linux disk startup
+still needs a separate measurement.
+
+Remaining checks include the Explorer menu, tray interaction, clipboard
+and file dragging on an interactive Windows desktop, native Linux and
+macOS sessions, screen readers and authorized account workflows. The
+automated tests used local services and sent no live posts.
+
 ## Repeat the checks
 
 Use the [development environment](../guides/QT_PREVIEW.md#implementation-and-verification),

@@ -6,6 +6,37 @@ from pathlib import Path
 from tests_qt.test_window import image
 
 
+def test_links_only_retry_uses_new_folder_without_repeating_saved_files(
+    window, qtbot, tmp_path, monkeypatch
+):
+    from modules.ui_qt import uploads
+
+    path = image(tmp_path, "one.png")
+    window.view.add_group("Album", [path], {})
+    window.host.links.setChecked(True)
+    original = uploads.write_new_text_file
+
+    def write(folder, stem, tail, text):
+        if Path(folder) == tmp_path / "output" and tail == "_links.txt":
+            raise OSError("no space left")
+        return original(folder, stem, tail, text)
+
+    monkeypatch.setattr(uploads, "write_new_text_file", write)
+    window.start()
+    window.uploads.manager.finish(path)
+    qtbot.waitUntil(lambda: not window.uploads.busy)
+    assert window.uploads.unsaved[0].part == "links"
+    (first,) = window.uploads.files
+    window.output_dir.setText(str(tmp_path / "new"))
+    window.save_button.click()
+    assert not window.uploads.unsaved and window.uploads.files == [first]
+    assert len(window.uploads.manager.runs) == 1
+    assert len(list((tmp_path / "history").glob("*.txt"))) == 1
+    (links,) = window.uploads.run.links
+    assert Path(links).parent == tmp_path / "new"
+    assert "one.png" in Path(links).read_text(encoding="utf-8")
+
+
 def test_reverse_completion_preserves_queue_order_even_after_recovery(window, qtbot, tmp_path):
     paths = [image(tmp_path, f"{name}.png") for name in ("first", "middle", "bad", "last")]
     window.view.add_group("First", paths[:1], {})
