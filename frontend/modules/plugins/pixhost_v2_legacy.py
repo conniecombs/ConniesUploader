@@ -29,12 +29,7 @@ class PixhostPluginV2(ImageHostPlugin):
 
     @property
     def settings_schema(self) -> List[Dict[str, Any]]:
-        """
-        Declarative UI schema for Pixhost settings.
-
-        This replaces the manual render_settings() method, reducing code
-        from ~40 lines to ~50 lines of pure data (60% reduction).
-        """
+        """Declarative UI schema for Pixhost settings."""
         return [
             {
                 "type": "dropdown",

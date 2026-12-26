@@ -7,12 +7,10 @@ from __future__ import annotations
 
 import os
 import runpy
+import subprocess
 import sys
 from importlib.util import find_spec
 from pathlib import Path
-
-
-REQUIRED_FRONTEND_MODULES = ("customtkinter", "tkinterdnd2")
 
 
 def _repo_venv_python(repo_root: Path) -> Path:
@@ -27,39 +25,10 @@ def _same_path(left: str | Path, right: str | Path) -> bool:
     )
 
 
-def _missing_frontend_dependency() -> str | None:
-    for module_name in REQUIRED_FRONTEND_MODULES:
-        if find_spec(module_name) is None:
-            return module_name
-    return None
-
-
-def _tkinterdnd_tcl_problem() -> str | None:
-    try:
-        import tkinter
-
-        tcl_version = tkinter.Tcl().eval("info tclversion")
-    except Exception as exc:
-        return f"unable to initialize Tcl/Tk: {exc}"
-
-    try:
-        tcl_major = int(tcl_version.split(".", 1)[0])
-    except ValueError:
-        return None
-
-    if tcl_major >= 9:
-        return (
-            f"tkinter uses Tcl/Tk {tcl_version}, but tkinterdnd2's bundled "
-            "tkdnd extension requires Tcl/Tk 8.x"
-        )
-    return None
-
-
 def _frontend_runtime_problem() -> str | None:
-    missing_module = _missing_frontend_dependency()
-    if missing_module is not None:
-        return f"No module named {missing_module!r}"
-    return _tkinterdnd_tcl_problem()
+    if find_spec("PySide6") is None:
+        return "PySide6 is missing"
+    return None
 
 
 def _relaunch_with_repo_venv_if_needed(repo_root: Path, launcher_path: Path) -> None:
@@ -69,10 +38,11 @@ def _relaunch_with_repo_venv_if_needed(repo_root: Path, launcher_path: Path) -> 
 
     venv_python = _repo_venv_python(repo_root)
     if venv_python.exists() and not _same_path(sys.executable, venv_python):
-        os.execv(
-            str(venv_python),
-            [str(venv_python), str(launcher_path), *sys.argv[1:]],
-        )
+        args = [str(venv_python), str(launcher_path), *sys.argv[1:]]
+        if os.name == "nt":
+            # The Windows CRT joins execv arguments with spaces without quoting them.
+            args = [subprocess.list2cmdline([arg]) for arg in args]
+        os.execv(str(venv_python), args)
 
     requirements = repo_root / "frontend" / "requirements.txt"
     raise RuntimeError(
@@ -91,9 +61,13 @@ def main() -> None:
     if not frontend_main.exists():
         raise FileNotFoundError(f"Frontend entry point not found: {frontend_main}")
 
-    _relaunch_with_repo_venv_if_needed(repo_root, launcher_path)
-
     sys.path.insert(0, str(frontend_root))
+    _relaunch_with_repo_venv_if_needed(repo_root, launcher_path)
+    from launch_args import input_paths
+
+    # Resolve files in the caller's directory before changing the working directory.
+    paths = input_paths(sys.argv[1:])
+    sys.argv[1:] = ["--", *(os.path.abspath(path) for path in paths)]
     os.chdir(frontend_root)
     sys.argv[0] = str(frontend_main)
     runpy.run_path(str(frontend_main), run_name="__main__")

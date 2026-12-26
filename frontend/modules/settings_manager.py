@@ -12,6 +12,7 @@ from typing import Dict, Any, List, Optional, Tuple
 from loguru import logger
 from . import config
 from .exceptions import InvalidConfigException
+from .host_settings import SERVICE_ALIASES
 
 try:
     from jsonschema import Draft7Validator, validate, ValidationError as JsonSchemaValidationError
@@ -75,6 +76,7 @@ class SettingsManager:
             "turbo_content": {"type": "string"},
             "turbo_thumb": {"type": "string", "pattern": "^[0-9]+$"},
             "turbo_cover_count": {"type": "integer", "minimum": 0, "maximum": 10},
+            "turbo_links": {"type": "boolean"},
             "turbo_threads": {
                 "type": "integer",
                 "minimum": config.MIN_THREAD_COUNT,
@@ -89,6 +91,7 @@ class SettingsManager:
             # Vipr settings
             "vipr_thumb": {"type": "string"},
             "vipr_cover_count": {"type": "integer", "minimum": 0, "maximum": 10},
+            "vipr_links": {"type": "boolean"},
             "vipr_threads": {
                 "type": "integer",
                 "minimum": config.MIN_THREAD_COUNT,
@@ -98,6 +101,7 @@ class SettingsManager:
             "imagebam_content": {"type": "string"},
             "imagebam_thumb": {"type": "string", "pattern": "^[0-9]+$"},
             "imagebam_cover_count": {"type": "integer", "minimum": 0, "maximum": 10},
+            "imagebam_links": {"type": "boolean"},
             "imagebam_threads": {
                 "type": "integer",
                 "minimum": config.MIN_THREAD_COUNT,
@@ -556,6 +560,12 @@ class SettingsManager:
             # thread limit, so seed it from the previous representative value.
             merged_input = {**self.defaults, **data}
             merged_input["service"] = config.normalize_service_id(merged_input.get("service", ""))
+            # A legacy file may have only the selected host's plain fields.
+            # Give those precedence over defaults, never over explicit aliases.
+            if "service" in data:
+                for key, alias in SERVICE_ALIASES.get(merged_input["service"], {}).items():
+                    if key in data and alias not in data:
+                        merged_input[alias] = data[key]
             if "global_thread_limit" not in data:
                 merged_input["global_thread_limit"] = data.get(
                     "imx_threads", self.defaults["global_thread_limit"]

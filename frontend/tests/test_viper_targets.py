@@ -4,32 +4,12 @@
 import datetime
 import json
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 
-from modules import viper_client, viper_storage, viper_ui
+from modules import viper_client, viper_storage
 from modules.auto_poster import AutoPoster
-from modules.widgets import CollapsibleGroupFrame
-
-
-class FakeCombo:
-    def __init__(self):
-        self.values = []
-
-    def configure(self, **kwargs):
-        if "values" in kwargs:
-            self.values = list(kwargs["values"])
-
-
-class FakeVar:
-    def __init__(self, value):
-        self.value = value
-
-    def get(self):
-        return self.value
-
-    def set(self, value):
-        self.value = value
 
 
 class FakeResponse:
@@ -72,6 +52,33 @@ def point_viper_storage(monkeypatch, tmp_path):
     monkeypatch.setattr(
         viper_storage, "SCHEDULED_POSTS_FILE", str(tmp_path / "scheduled_posts.json")
     )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("file_name", ["SCHEDULED_POSTS_FILE", "POSTING_HISTORY_FILE"])
+@pytest.mark.parametrize("unreadable", [True, False])
+def test_appending_cannot_replace_unreadable_posts(tmp_path, monkeypatch, file_name, unreadable):
+    point_viper_storage(monkeypatch, tmp_path)
+    path = Path(getattr(viper_storage, file_name))
+    original = '[{"id":"previous"}]' if unreadable else '[{"id":"previous"},'
+    path.write_text(original, encoding="utf-8")
+    if unreadable:
+        monkeypatch.setattr(
+            viper_storage, "open", Mock(side_effect=PermissionError()), raising=False
+        )
+    with pytest.raises(OSError, match="No changes"):
+        if file_name == "SCHEDULED_POSTS_FILE":
+            viper_storage.add_scheduled_post(
+                {
+                    "id": "new",
+                    "thread_id": "12345",
+                    "message": "text",
+                    "scheduled_time": "2030-01-01T00:00:00Z",
+                }
+            )
+        else:
+            viper_storage.append_posting_history({"status": "success"})
+    assert path.read_text(encoding="utf-8") == original
 
 
 @pytest.mark.unit
@@ -402,6 +409,22 @@ def test_mark_thread_target_used_updates_saved_target(tmp_path, monkeypatch):
 
 
 @pytest.mark.unit
+def test_target_merge_preserves_usage_and_rejects_conflicting_batch(tmp_path, monkeypatch):
+    point_viper_storage(monkeypatch, tmp_path)
+    target = viper_storage.normalize_thread_record("Target", "12345")
+    snapshot = {"Target": target}
+    viper_storage.save_saved_threads(snapshot)
+    viper_storage.mark_thread_target_used("Target", "2026-06-30T20:00:00+00:00")
+    edited = viper_storage.merge_saved_threads(snapshot, {"Target": {**target, "notes": "new"}})
+    assert edited["Target"]["notes"] == "new"
+    assert edited["Target"]["last_used_at"] == "2026-06-30T20:00:00+00:00"
+
+    with pytest.raises(viper_storage.ThreadTargetError, match="changed"):
+        viper_storage.merge_saved_threads(snapshot, {"Renamed": target})
+    assert viper_storage.load_saved_threads() == edited
+
+
+@pytest.mark.unit
 def test_auto_poster_prefers_normalized_thread_id():
     poster = AutoPoster(
         {"vg_user": "user", "vg_pass": "password"},
@@ -580,84 +603,6 @@ def test_python_scheduler_processes_due_posts(tmp_path, monkeypatch):
     assert event_queue[0]["status"] == "posted"
 
 
-@pytest.mark.unit
-def test_target_manager_filters_by_tags_and_sorts_by_last_used():
-    manager = viper_ui.ViperToolsWindow.__new__(viper_ui.ViperToolsWindow)
-    manager.saved_threads = {
-        "Beta": {
-            "url": "https://vipergirls.to/threads/22222",
-            "thread_id": "22222",
-            "notes": "",
-            "tags": ["slow"],
-            "last_used_at": "2026-06-20T00:00:00+00:00",
-        },
-        "Alpha": {
-            "url": "https://vipergirls.to/threads/11111",
-            "thread_id": "11111",
-            "notes": "",
-            "tags": ["vip"],
-            "last_used_at": "2026-06-21T00:00:00+00:00",
-        },
-    }
-    manager.search_var = FakeVar("slow")
-    manager.sort_var = FakeVar("Name")
-
-    filtered = viper_ui.ViperToolsWindow._filtered_sorted_targets(manager)
-
-    assert [name for name, _data in filtered] == ["Beta"]
-
-    manager.search_var = FakeVar("")
-    manager.sort_var = FakeVar("Last Used")
-    sorted_targets = viper_ui.ViperToolsWindow._filtered_sorted_targets(manager)
-
-    assert [name for name, _data in sorted_targets] == ["Alpha", "Beta"]
-
-
-@pytest.mark.unit
-def test_target_manager_toggles_expanded_thread_rows():
-    manager = viper_ui.ViperToolsWindow.__new__(viper_ui.ViperToolsWindow)
-    manager.expanded_targets = {}
-    refreshes = []
-    manager.refresh_list = lambda: refreshes.append(True)
-
-    viper_ui.ViperToolsWindow.toggle_target_expanded(manager, "Alpha")
-
-    assert manager.expanded_targets["Alpha"] is True
-    assert refreshes == [True]
-
-    viper_ui.ViperToolsWindow.toggle_target_expanded(manager, "Alpha")
-
-    assert manager.expanded_targets["Alpha"] is False
-    assert refreshes == [True, True]
-
-
-@pytest.mark.unit
-def test_target_manager_display_name_uses_saved_thread_name():
-    assert viper_ui.ViperToolsWindow._display_target_name("  Alpha Thread  ") == "Alpha Thread"
-    assert (
-        viper_ui.ViperToolsWindow._display_target_name(
-            "Manual Alias",
-            {"site_title": "Exact Site Thread"},
-        )
-        == "Exact Site Thread"
-    )
-    assert viper_ui.ViperToolsWindow._display_target_name("") == "Untitled target"
-
-
-@pytest.mark.unit
-def test_group_thread_dropdown_refreshes_and_resets_missing_selection():
-    group = CollapsibleGroupFrame.__new__(CollapsibleGroupFrame)
-    group.thread_combo = FakeCombo()
-    group.thread_var = FakeVar("Deleted Target")
-    group.selected_thread = "Deleted Target"
-
-    CollapsibleGroupFrame.update_thread_names(group, ["Beta", "Alpha"])
-
-    assert group.thread_combo.values == ["Do Not Post", "Alpha", "Beta"]
-    assert group.thread_var.get() == "Do Not Post"
-    assert group.selected_thread == "Do Not Post"
-
-
 REPLY_FORM_HTML = """
 <html><head><title>Thread - Reply to Topic</title></head><body>
 <form action="newreply.php?do=postreply&amp;t=12345" method="post" name="vbform">
@@ -812,6 +757,89 @@ def test_scheduler_does_not_clobber_posts_added_mid_run(tmp_path, monkeypatch):
     assert posts["post-2"]["status"] == "pending"
 
 
+@pytest.fixture
+def due_scheduler(tmp_path, monkeypatch):
+    point_viper_storage(monkeypatch, tmp_path)
+    for post_id in ("A", "B"):
+        viper_storage.add_scheduled_post(
+            {
+                "id": post_id,
+                "thread_id": "12345",
+                "message": post_id,
+                "scheduled_time": "2026-06-30T20:00:00+00:00",
+            }
+        )
+    api = Mock()
+    api.login.return_value = True
+    monkeypatch.setattr(viper_client, "ViperGirlsAPI", lambda: api)
+    scheduler = viper_client.ViperGirlsPostScheduler({"vg_user": "u", "vg_pass": "p"})
+    return scheduler, api, datetime.datetime(2026, 6, 30, 20, 1, tzinfo=datetime.timezone.utc)
+
+
+@pytest.mark.unit
+def test_scheduler_honors_cancellation_until_submission(due_scheduler):
+    scheduler, api, now = due_scheduler
+    cancelled = []
+
+    def send(thread_id, message):
+        cancelled.append(viper_storage.cancel_scheduled_post("A"))
+        cancelled.append(viper_storage.cancel_scheduled_post("B"))
+        return True
+
+    api.post_reply.side_effect = send
+    scheduler.process_due_posts(now)
+    assert cancelled == [False, True]
+    api.post_reply.assert_called_once_with("12345", "A")
+    assert [post["status"] for post in viper_storage.load_scheduled_posts()] == ["posted"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("logged_in", [True, False])
+def test_scheduler_skips_replaced_posts_after_login(due_scheduler, logged_in):
+    scheduler, api, now = due_scheduler
+    original, _ = viper_storage.load_scheduled_posts()
+
+    def login(user, password):
+        viper_storage.add_scheduled_post({**original, "message": "new"})
+        return logged_in
+
+    api.login.side_effect = login
+    scheduler.process_due_posts(now)
+    if logged_in:
+        api.post_reply.assert_called_once_with("12345", "B")
+    else:
+        api.post_reply.assert_not_called()
+    posts = {post["id"]: post for post in viper_storage.load_scheduled_posts()}
+    assert posts["A"] == {**original, "message": "new"}
+
+
+@pytest.mark.unit
+def test_scheduler_stop_leaves_unsent_posts_pending(due_scheduler):
+    scheduler, api, now = due_scheduler
+
+    def send(thread_id, message):
+        scheduler.stop()
+        return True
+
+    api.post_reply.side_effect = send
+    scheduler.process_due_posts(now)
+    api.post_reply.assert_called_once_with("12345", "A")
+    statuses = [post["status"] for post in viper_storage.load_scheduled_posts()]
+    assert statuses == ["posted", "pending"]
+
+
+@pytest.mark.unit
+def test_scheduler_does_not_retry_interrupted_submissions(due_scheduler):
+    scheduler, api, now = due_scheduler
+    viper_storage.cancel_scheduled_post("B")
+    api.post_reply.side_effect = KeyboardInterrupt
+    with pytest.raises(KeyboardInterrupt):
+        scheduler.process_due_posts(now)
+    assert viper_storage.load_scheduled_posts()[0]["status"] == "unconfirmed"
+    scheduler.process_due_posts(now)
+    api.post_reply.assert_called_once_with("12345", "A")
+
+
 @pytest.mark.unit
 def test_scheduler_reads_credentials_from_provider(tmp_path, monkeypatch):
     point_viper_storage(monkeypatch, tmp_path)
@@ -943,93 +971,11 @@ def test_safe_target_url_keeps_forum_links_and_drops_others():
 
 
 @pytest.mark.unit
-def test_open_supported_url_refuses_foreign_hosts(monkeypatch):
-    opened = []
-    monkeypatch.setattr(viper_ui.webbrowser, "open", lambda url: opened.append(url))
-
-    assert viper_ui.open_supported_url("https://attacker.example/x") is False
-    assert viper_ui.open_supported_url("") is False
-    assert viper_ui.open_supported_url("https://vipergirls.to/threads/1") is True
-    assert opened == ["https://vipergirls.to/threads/1"]
-
-
-@pytest.mark.unit
 def test_blanked_url_record_still_resolves_thread_id():
     poster = AutoPoster({"vg_user": "u", "vg_pass": "p"}, {"T": {"url": "", "thread_id": "123"}})
 
     assert poster._resolve_thread_id("T") == ("123", None)
     assert poster._target_url("T", "123") == "https://vipergirls.to/threads/123"
-
-
-class _FakeEntry:
-    def __init__(self, value):
-        self.value = value
-
-    def get(self):
-        return self.value
-
-
-class _FakeButton:
-    def __init__(self):
-        self.states = []
-
-    def configure(self, **kwargs):
-        if "state" in kwargs:
-            self.states.append(kwargs["state"])
-
-
-class _InlineThread:
-    def __init__(self, target=None, args=(), kwargs=None, daemon=None, name=None):
-        self._target = target
-        self._args = args
-        self._kwargs = kwargs or {}
-
-    def start(self):
-        self._target(*self._args, **self._kwargs)
-
-
-@pytest.mark.unit
-def test_save_target_builds_record_off_thread(tmp_path, monkeypatch):
-    point_viper_storage(monkeypatch, tmp_path)
-    monkeypatch.setattr(viper_ui.threading, "Thread", _InlineThread)
-    built = []
-
-    def fake_build(fallback_name, target, **kwargs):
-        built.append(threading_name())
-        return (
-            "Fetched Name",
-            viper_storage.normalize_thread_record("Fetched Name", "12345"),
-            "Fetched",
-        )
-
-    import threading as _threading
-
-    def threading_name():
-        return _threading.current_thread().name
-
-    monkeypatch.setattr(viper_client, "build_site_named_thread_record", fake_build)
-
-    window = viper_ui.ViperToolsWindow.__new__(viper_ui.ViperToolsWindow)
-    window.ent_name = _FakeEntry("Fallback")
-    window.ent_url = _FakeEntry("12345")
-    window.ent_tags = _FakeEntry("")
-    window.ent_notes = _FakeEntry("")
-    window.editing_name = None
-    window.saved_threads = {}
-    window.save_button = _FakeButton()
-    window.refresh_names_button = _FakeButton()
-    window.after = lambda _delay, callback: callback()
-    window.cancel_edit = lambda clear_fields=True: None
-    window.refresh_list = lambda: None
-    window._notify_changed = lambda: None
-    window._find_duplicate_thread_id = lambda thread_id, exclude=None: None
-
-    window.save_target()
-
-    assert "Fetched Name" in window.saved_threads
-    assert viper_storage.load_saved_threads()["Fetched Name"]["thread_id"] == "12345"
-    assert window.save_button.states == ["disabled", "normal"]
-    assert built == ["MainThread"]  # inline fake thread; real runs use a worker thread
 
 
 @pytest.mark.unit
@@ -1038,7 +984,7 @@ def test_viper_api_facade_reexports_and_refuses_patches():
 
     assert viper_api.load_saved_threads is viper_storage.load_saved_threads
     assert viper_api.ViperGirlsAPI is viper_client.ViperGirlsAPI
-    assert viper_api.ViperToolsWindow is viper_ui.ViperToolsWindow
+    assert not hasattr(viper_api, "ViperToolsWindow")
     with pytest.raises(AttributeError, match="patch modules.viper_storage.THREADS_FILE"):
         viper_api.THREADS_FILE = "/tmp/elsewhere.json"
 

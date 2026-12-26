@@ -145,6 +145,9 @@ jobs:
     - name: Checkout code
       uses: actions/checkout@v5
 
+    - name: Install Qt runtime libraries
+      run: sudo apt-get update && sudo apt-get install -y libegl1 libxkbcommon-x11-0 libxcb-cursor0
+
     - name: Set up Go
       uses: actions/setup-go@v7
       with:
@@ -255,7 +258,7 @@ jobs:
           ls -la dist/ || echo "dist/ directory not found"
           exit 1
         fi
-        SIZE=$(stat -f%z "dist/ConniesUploader" 2>/dev/null || echo "0")
+        SIZE=$(stat -L -f %z "dist/ConniesUploader" 2>/dev/null || echo "0")
         SIZE_MB=$((SIZE / 1024 / 1024))
         echo "✅ Build size: ${SIZE_MB} MB (${SIZE} bytes)"
 
@@ -269,11 +272,16 @@ jobs:
       run: |
         cd dist
         shasum -a 256 ConniesUploader > ConniesUploader.sha256
+        find ConniesUploader.app -type f -exec shasum -a 256 {} + > ConniesUploader.app.sha256
 
     - name: Create ZIP package
       run: |
         cd dist
-        zip -r ConniesUploader-${{ needs.prepare-release.outputs.version }}-macos-arm64.zip ConniesUploader ConniesUploader.sha256
+        archive="ConniesUploader-${{ needs.prepare-release.outputs.version }}-macos-arm64.zip"
+        # Store the standalone executable as a file and keep the app's relative symlinks.
+        zip "$archive" ConniesUploader ConniesUploader.sha256 ConniesUploader.app.sha256
+        zip -ry "$archive" ConniesUploader.app
+        unzip -tq "$archive"
 
     - name: Upload artifacts
       uses: actions/upload-artifact@v6

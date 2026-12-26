@@ -11,7 +11,6 @@ import requests
 
 from modules import imx_api
 from modules.gallery_service import GalleryService, GalleryStatus
-from modules.gallery_manager import GalleryManager
 from modules.plugins.imx import ImxPlugin
 from modules.upload_manager import UploadManager
 
@@ -241,49 +240,6 @@ def test_single_image_gallery_has_no_second_upload(monkeypatch):
     manager._send_job.assert_not_called()
     assert manager.result_queue.qsize() == 1
     manager._remember_imx_gallery_use.assert_called_once()
-
-
-def test_gallery_manager_chooses_first_image_and_prevents_duplicate_submission(
-    monkeypatch,
-):
-    manager = GalleryManager.__new__(GalleryManager)
-    manager.creds = {"imx_api": "key", "imx_user": "user", "imx_pass": "secret"}
-    manager.ent_name = Mock()
-    manager.ent_name.get.return_value = "Test Gallery"
-    manager.btn_create = Mock()
-    manager._selected_service = lambda: "imx.to"
-    manager._create_request_id = 0
-    manager._set_status = Mock()
-    manager.gallery_service = Mock()
-    manager.after = Mock()
-    choose = Mock(return_value="first.png")
-    monkeypatch.setattr("modules.gallery_manager.filedialog.askopenfilename", choose)
-    worker = Mock()
-    thread = Mock(return_value=worker)
-    monkeypatch.setattr("modules.gallery_manager.threading.Thread", thread)
-    manager._create_gallery()
-    manager._create_gallery()
-    choose.assert_called_once()
-    worker.start.assert_called_once()
-    assert manager._creating_gallery
-    manager.btn_create.configure.assert_called_once_with(state="disabled")
-    thread.call_args.kwargs["target"]()
-    manager.gallery_service.create_gallery.assert_called_once_with(
-        "imx.to", "Test Gallery", initial_image="first.png"
-    )
-
-
-def test_gallery_manager_cancelled_image_picker_does_not_create(monkeypatch):
-    manager = GalleryManager.__new__(GalleryManager)
-    manager.creds = {"imx_api": "key", "imx_user": "user", "imx_pass": "secret"}
-    manager.ent_name = Mock()
-    manager.ent_name.get.return_value = "Test Gallery"
-    manager._selected_service = lambda: "imx.to"
-    manager.gallery_service = Mock()
-    monkeypatch.setattr("modules.gallery_manager.filedialog.askopenfilename", lambda **kwargs: "")
-    manager._create_gallery()
-    manager.gallery_service.create_gallery.assert_not_called()
-    assert not manager.__dict__.get("_creating_gallery")
 
 
 def test_missing_api_key_does_not_upload(api_session, first_image):

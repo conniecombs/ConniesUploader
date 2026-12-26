@@ -37,6 +37,7 @@ venv.bak/
 
 # PyInstaller
 *.spec
+!packaging/desktop.spec
 *.manifest
 
 # IDEs

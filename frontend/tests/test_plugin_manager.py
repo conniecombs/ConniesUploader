@@ -4,15 +4,11 @@
 """Comprehensive tests for modules/plugin_manager.py - Plugin discovery and management"""
 
 import pytest
-import sys
-import os
 import tempfile
 from pathlib import Path
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
-# Add parent directory to path for imports
-sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
-
+from modules import plugins
 from modules.plugin_manager import PluginManager
 
 
@@ -35,24 +31,24 @@ class TestPluginManagerImports:
 class TestPluginManagerInstantiation:
     """Test plugin manager instantiation"""
 
-    def test_can_instantiate_with_directory(self):
-        """Test that PluginManager can be instantiated with a plugin directory"""
-        with tempfile.TemporaryDirectory() as temp_dir:
-            try:
-                pm = PluginManager(plugins_dir=temp_dir)
-                assert pm is not None
-            except Exception as e:
-                # May fail if plugins directory structure is required
-                pytest.skip(f"Requires plugin directory structure: {e}")
+    def test_empty_plugin_package(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(plugins, "__path__", [str(tmp_path)])
+        manager = PluginManager()
+        assert manager.get_all_plugins() == []
+        assert manager.load_errors == []
 
     def test_can_instantiate_default(self):
-        """Test instantiation with default plugins directory"""
-        try:
-            pm = PluginManager()
-            assert pm is not None
-        except Exception:
-            # May fail in test environment without proper directory structure
-            pytest.skip("Requires proper directory structure")
+        """Both frontends must discover all bundled image hosts."""
+        manager = PluginManager()
+        assert manager.load_errors == []
+        assert {
+            "pixhost.cc",
+            "imagebam.com",
+            "vipr.im",
+            "imx.to",
+            "turboimagehost",
+            "imgur.com",
+        } <= set(manager.get_service_names())
 
 
 @pytest.mark.unit
@@ -299,16 +295,14 @@ class TestPluginLoading:
 class TestPluginErrors:
     """Test error handling in plugin management"""
 
-    def test_handle_import_error(self):
-        """Test handling of plugin import errors"""
-        try:
-            # Simulate import error
-            import nonexistent_module
-
-            pytest.fail("Should raise ImportError")
-        except ImportError:
-            # Should be caught and logged
-            pass
+    def test_handle_import_error(self, tmp_path, monkeypatch):
+        (tmp_path / "broken.py").write_text(
+            "raise ImportError('missing host library')", encoding="utf-8"
+        )
+        monkeypatch.setattr(plugins, "__path__", [str(tmp_path), *plugins.__path__])
+        manager = PluginManager()
+        assert manager.load_errors == [("broken", None, "missing host library")]
+        assert manager.get_plugin("pixhost.cc") is not None
 
     def test_handle_invalid_plugin_class(self):
         """Test handling of invalid plugin classes"""

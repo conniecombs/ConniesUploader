@@ -1,37 +1,16 @@
 """The template recovery notice describes what actually happened."""
 
-from modules.ui.Main_Window import menu_actions
-from tests.app_factory import make_app
+from types import SimpleNamespace
+from modules.ui_qt.diagnostics import recovery_details
 
 
-class _Widget:
-    created = []
-
-    def __init__(self, *args, **kwargs):
-        self.kwargs = kwargs
-        _Widget.created.append(self)
-
-    def __getattr__(self, name):
-        return lambda *a, **k: None
+def _show(issue):
+    store = SimpleNamespace(get_recovery_issue=lambda: None)
+    templates = SimpleNamespace(get_recovery_issue=lambda: issue)
+    return recovery_details(store, templates).splitlines()
 
 
-class _FakeCtk:
-    CTkToplevel = CTkLabel = CTkFrame = CTkButton = _Widget
-
-
-def _show(monkeypatch, issue):
-    _Widget.created = []
-    monkeypatch.setattr(menu_actions, "ctk", _FakeCtk)
-    app = make_app()
-    activity = []
-    app.add_activity = lambda message, level="info": activity.append((message, level))
-    app.template_mgr = type("Mgr", (), {"get_recovery_issue": lambda self: issue})()
-    app._show_template_recovery_notice()
-    texts = [w.kwargs.get("text", "") for w in _Widget.created]
-    return activity, texts
-
-
-def test_skipped_entries_notice_does_not_claim_defaults_were_restored(monkeypatch):
+def test_skipped_entries_notice_does_not_claim_defaults_were_restored():
     issue = {
         "filepath": "/x/templates.json",
         "backup_path": "/x/templates.json.broken-1.bak",
@@ -41,19 +20,17 @@ def test_skipped_entries_notice_does_not_claim_defaults_were_restored(monkeypatc
             "The other templates were kept and the original file was preserved."
         ),
     }
-    activity, texts = _show(monkeypatch, issue)
-    assert activity == [(issue["message"], "warning")]
+    texts = _show(issue)
     assert issue["message"] in texts
     assert not any("restored the built-in templates" in text for text in texts)
 
 
-def test_unreadable_file_notice_keeps_its_message(monkeypatch):
+def test_unreadable_file_notice_keeps_its_message():
     issue = {
         "filepath": "/x/templates.json",
         "backup_path": "",
         "error": "Expecting value",
         "message": "Saved templates could not be loaded. Defaults were restored and the broken file was preserved.",
     }
-    activity, texts = _show(monkeypatch, issue)
-    assert activity == [(issue["message"], "warning")]
+    texts = _show(issue)
     assert issue["message"] in texts

@@ -8,18 +8,39 @@ The benchmark scripts live in the repository's `benchmarks/` directory. This pag
 Tests the performance of file scanning, validation, and processing operations:
 - File size validation
 - File extension validation
-- Filename validation
+- Filename sanitization
 - Directory scanning (various file counts)
 - Nested directory scanning
 
 ### 2. Image Processing Benchmarks (`bench_image_processing.py`)
-Tests the performance of image processing operations:
-- Image loading (small, medium, large)
-- Thumbnail generation
-- Image resizing
-- Batch processing operations
+The Qt benchmark uses generated JPEGs at 800×600, 1920×1080 and 3840×2160.
+It measures full decoding, proportional thumbnails within 100×100 pixels,
+resizing to 800×600 and batches of 10, 50 and 100 images. Full decode
+timings include reading the pixels. Establish a fresh baseline before
+comparing them with earlier measurements that only opened the file.
+
+### 3. Upload Progress (`bench_upload_progress.py`)
+
+The offline benchmark records successful results and completion events in
+the app's upload batches. It covers single groups of 25, 500 and 1,000 files,
+plus 1,000 files split across 20 groups. Each batch must finish with the
+expected number of results.
+
+### 4. PySide6 queue (`benchmarks/ui_compare`)
+
+The Qt workload generates PNG previews in memory and measures the actual
+queue's import time, input delay, memory use and progress updates. Run the
+following commands from the repository root. See the [original queue
+comparison](UI_COMPARISON.md) for historical results.
+
+```bash
+python -m pip install -r benchmarks/ui_compare/requirements.txt
+python -m benchmarks.ui_compare.compare --repeat 1
+```
 
 ## Running Benchmarks
+
+Run from the repository root with the dependencies in `frontend/requirements.txt` installed.
 
 ### Run All Benchmarks
 ```bash
@@ -28,6 +49,9 @@ python benchmarks/bench_file_operations.py
 
 # Run image processing benchmarks
 python benchmarks/bench_image_processing.py
+
+# Run five trials per upload progress case
+python benchmarks/bench_upload_progress.py --repeat 5
 ```
 
 ### Run Individual Benchmarks
@@ -35,11 +59,16 @@ python benchmarks/bench_image_processing.py
 # From project root
 python -m benchmarks.bench_file_operations
 python -m benchmarks.bench_image_processing
+python -m benchmarks.bench_upload_progress --repeat 5
 ```
 
 ## Understanding Results
 
-Each benchmark displays results in the following format:
+Upload progress reports file count, group count and median processing time in
+milliseconds. Compare timings on the same machine. The timing excludes
+setup, rendering, network transfers and output writes.
+
+The file and image benchmarks report throughput.
 ```
 benchmark_name                           | iterations | total_time | avg_time/op | ops/sec
 ---------------------------------------- | ---------- | ---------- | ----------- | ----------

@@ -1,316 +1,136 @@
 # Schema Plugin Guide
 
-The schema system lets image-host plugins declare their settings as data. The app renders the settings UI, restores saved values, extracts configuration, validates field types, and attaches tooltips automatically.
+Connie's Uploader 4.0.0 builds the image host panel with PySide6. Each plugin
+describes its options in `settings_schema` and checks them in
+`validate_configuration()`. The plugin can run without a window.
 
-Use this guide for plugin settings UI. Use [Plugin Creation Guide](PLUGIN_CREATION_GUIDE.md) for upload request specs and sidecar behavior.
+See the [Plugin Creation Guide](PLUGIN_CREATION_GUIDE.md) for a complete
+plugin class, upload requests and response parsing.
 
-## Why Use Schemas
+## Example
 
-Schema settings are preferred for active plugins because they:
-
-- Keep host settings consistent across services.
-- Remove manual widget boilerplate.
-- Provide built-in required/range validation.
-- Support tooltips through `help`.
-- Support collapsible advanced host settings.
-- Work in source and packaged builds.
-
-Manual `render_settings()` / `get_configuration()` methods still exist for compatibility, but new plugins should use `settings_schema`.
-
-## Minimal Example
+These two methods belong inside an `ImageHostPlugin` subclass. The example
+uses the service ID `example.com`.
 
 ```python
-from typing import Any, Dict, List
+@property
+def settings_schema(self):
+    return [
+        {
+            "type": "dropdown",
+            "key": "thumbnail_size",
+            "label": "Thumbnail size",
+            "values": ["150", "250", "500"],
+            "default": "250",
+            "help": "Size of the thumbnail in pixels.",
+        },
+        {
+            "type": "checkbox",
+            "key": "save_links",
+            "label": "Save Links.txt",
+            "default": False,
+            "help": "Save raw host links beside the generated output.",
+        },
+    ]
 
-from .base import ImageHostPlugin
 
-
-class MyPlugin(ImageHostPlugin):
-    @property
-    def id(self) -> str:
-        return "myservice.com"
-
-    @property
-    def name(self) -> str:
-        return "My Service"
-
-    @property
-    def settings_schema(self) -> List[Dict[str, Any]]:
-        return [
-            {
-                "type": "dropdown",
-                "key": "thumbnail_size",
-                "label": "Thumbnail Size",
-                "values": ["150", "250", "500"],
-                "default": "250",
-                "required": True,
-                "help": "Thumbnail size requested from the image host.",
-            },
-            {
-                "type": "checkbox",
-                "key": "save_links",
-                "label": "Save Links.txt",
-                "default": False,
-                "help": "Also save raw host links beside generated output.",
-            },
-        ]
-
-    def validate_configuration(self, config: Dict[str, Any]) -> List[str]:
-        return []
+def validate_configuration(self, config):
+    if config.get("thumbnail_size") not in {"150", "250", "500"}:
+        return ["Choose a thumbnail size of 150, 250 or 500 pixels."]
+    return []
 ```
 
-With this schema, the base plugin class auto-generates `render_settings()` and `get_configuration()`.
+## Save settings separately for each host
 
-## Field Basics
+Add a mapping for **every keyed field** to `SERVICE_ALIASES` in
+[`host_settings.py`](../../frontend/modules/host_settings.py). For this
+example, include the following entry in the dictionary.
 
-Every data field needs:
+```python
+"example.com": {
+    "thumbnail_size": "example_thumb",
+    "save_links": "example_links",
+},
+```
 
-| Key | Purpose |
+In [`settings_manager.py`](../../frontend/modules/settings_manager.py), give
+`example_thumb` a string schema and default `"250"`, and `example_links` a
+boolean schema and default `False`. Keep existing saved keys stable when
+upgrading a plugin. A saved per-host key takes priority over a plain key such
+as `thumbnail_size`. Older plain keys belong to the saved service only.
+
+[`HostSettings`](../../frontend/modules/ui_qt/settings.py) creates a page for
+each discovered plugin. It reads every page when taking a snapshot, so a
+missing alias can prevent saving or uploading even with another host selected.
+
+| Method | Result |
 | --- | --- |
-| `type` | Widget type. |
-| `key` | Config key saved/extracted for uploads. |
-| `label` | User-facing label. |
-| `default` | Fallback value when no saved setting exists. |
+| `preferences()` | Settings for disk, including choices on inactive host pages. |
+| `configuration()` | A fresh upload snapshot with the active host's plain field names. Automatic gallery creation clears manual IDs for that upload. |
+| `issues(creds)` | Plugin validation errors, credential requirements and host-specific checks shown before upload. |
+| `upload_credentials(creds)` | The allowed subset of credentials declared by the active plugin. |
 
-Common optional keys:
+Keep secrets in the system keyring. Register credential controls in
+[`CredentialsManager.SERVICE_CONFIGS`](../../frontend/modules/credentials_manager.py)
+and list the required upload keys in plugin metadata.
 
-| Key | Purpose |
-| --- | --- |
-| `required` | Adds non-empty validation. |
-| `help` | Tooltip text shown on hover. |
-| `advanced` | Moves the field into collapsed Advanced Host Settings. |
-| `validate` | Custom field-level validation callback. |
-| `value_labels` | Maps stored dropdown values to friendlier display labels. |
+## Controls
 
-## Supported Field Types
+Use a unique `key` within each host, a descriptive `label` and a `default`
+matching the control type. Optional `help` text becomes a tooltip on the control.
 
-### Dropdown
+| Type | Widget | Value |
+| --- | --- | --- |
+| `dropdown` | `QComboBox` | The selected entry from `values`. Use strings for the entries and default. |
+| `checkbox` | `QCheckBox` | A boolean. Supply an explicit `label`. |
+| `text` | `QLineEdit` | A string with surrounding whitespace removed. `placeholder` supplies an input hint. |
+
+An empty list produces a page without plugin options. Unsupported keyed field
+types raise an error while the page is built. There is no manual widget fallback.
+
+### Friendly labels for dropdowns
 
 ```python
 {
     "type": "dropdown",
     "key": "thumbnail_size",
-    "label": "Thumbnail Size",
-    "values": ["150", "250", "500"],
-    "default": "250",
-    "required": True,
-    "help": "Thumbnail size requested from the host.",
-}
-```
-
-Dropdown output is a string.
-
-Use `value_labels` when the host wants compact IDs but users should see readable names:
-
-```python
-{
-    "type": "dropdown",
-    "key": "thumbnail_size",
-    "label": "Thumbnail Size",
+    "label": "Thumbnail size",
     "values": ["2", "5", "8"],
-    "value_labels": {
-        "2": "180 px",
-        "5": "500 px",
-        "8": "Original",
-    },
+    "value_labels": {"2": "180 px", "5": "500 px", "8": "Original"},
     "default": "2",
 }
 ```
 
-The UI shows labels, while extracted config stores the original values.
+Choosing **500 px** supplies `"5"` to the plugin. On restore, the control
+looks for the stored value first, then a matching display label, then the
+default. This allows profiles with older readable labels to load.
 
-### Checkbox
-
-```python
-{
-    "type": "checkbox",
-    "key": "save_links",
-    "label": "Save Links.txt",
-    "default": False,
-    "help": "Save raw host links in addition to generated output.",
-}
-```
-
-Checkbox output is a Boolean.
-
-### Number
-
-```python
-{
-    "type": "number",
-    "key": "cover_count",
-    "label": "Auto Covers",
-    "min": 0,
-    "max": 10,
-    "default": 0,
-    "help": "Automatically mark the first N images as covers.",
-}
-```
-
-Number fields render as a constrained dropdown and extract an integer.
-
-### Text
-
-```python
-{
-    "type": "text",
-    "key": "gallery_hash",
-    "label": "Gallery Hash",
-    "default": "",
-    "placeholder": "Optional",
-    "help": "Use an existing host gallery hash.",
-}
-```
-
-Text output is a string.
-
-### Label
-
-```python
-{
-    "type": "label",
-    "text": "Requires credentials set from Tools > Set Credentials.",
-    "color": "red",
-}
-```
-
-Labels are display-only and do not produce config output.
-
-### Separator
-
-```python
-{
-    "type": "separator",
-}
-```
-
-Separators are visual-only and do not produce config output.
-
-### Inline Group
+### Cover count and groups
 
 ```python
 {
     "type": "inline_group",
     "fields": [
-        {"type": "label", "text": "Auto Covers:", "width": 100},
+        {"type": "label", "text": "Auto covers"},
         {
             "type": "dropdown",
             "key": "cover_count",
             "values": [str(i) for i in range(11)],
             "default": "0",
-            "width": 80,
         },
     ],
 }
 ```
 
-Inline groups currently support labels and dropdowns. Use them sparingly for compact settings that are clearly related.
+Qt flattens an `inline_group` into form rows. A `label` supplies the next
+control's caption if the control has no label of its own. Unkeyed separators
+and layout hints such as `width`, `color` and `advanced` have no visual effect.
 
-## Advanced Host Settings
+Use a dropdown of numeric strings for `cover_count`. The panel converts this
+specific setting to an integer. A host without that field receives zero.
+Templates can use `#cover_images#` and `[for cover]...[/for]`.
 
-Add `"advanced": True` to move fields into a collapsed `Advanced Host Settings` section:
-
-```python
-{
-    "type": "text",
-    "key": "custom_endpoint",
-    "label": "Custom Endpoint",
-    "default": "",
-    "placeholder": "Leave blank for default",
-    "advanced": True,
-}
-```
-
-Use this for rarely changed or troubleshooting-oriented host options. Do not hide settings that users need for normal uploads.
-
-## Validation
-
-### Built-In Validation
-
-The schema renderer validates:
-
-- Required fields.
-- Number fields with `min` and `max`.
-- Number field type conversion.
-
-When validation fails, `get_configuration()` raises `ValidationError` with all collected errors.
-
-### Field-Level Validation
-
-Use a `validate` callback for one field:
-
-```python
-def validate_gallery_hash(value):
-    if value and not value.replace("-", "").isalnum():
-        return "Gallery Hash may only contain letters, numbers, or hyphens."
-    return None
-
-
-{
-    "type": "text",
-    "key": "gallery_hash",
-    "label": "Gallery Hash",
-    "default": "",
-    "validate": validate_gallery_hash,
-}
-```
-
-The callback may return `None`, a string, or a list of strings.
-
-### Plugin-Level Validation
-
-Use `validate_configuration()` for rules that depend on multiple fields:
-
-```python
-def validate_configuration(self, config: Dict[str, Any]) -> List[str]:
-    errors = []
-    if config.get("one_gallery_per_folder") and config.get("gallery_hash"):
-        errors.append("Do not set Gallery Hash when One Gallery Per Folder is enabled.")
-    return errors
-```
-
-## Common Patterns
-
-### Content Type
-
-```python
-{
-    "type": "dropdown",
-    "key": "content_type",
-    "label": "Content Type",
-    "values": ["Safe", "Adult"],
-    "default": "Safe",
-}
-```
-
-### Thumbnail Size
-
-```python
-{
-    "type": "dropdown",
-    "key": "thumbnail_size",
-    "label": "Thumbnail Size",
-    "values": ["150", "200", "250", "300", "500"],
-    "default": "250",
-}
-```
-
-### Cover Count
-
-```python
-{
-    "type": "number",
-    "key": "cover_count",
-    "label": "Auto Covers",
-    "min": 0,
-    "max": 10,
-    "default": 0,
-}
-```
-
-`cover_count` is the preferred key for automatic cover selection. Selected covers can later be rendered with `#cover_images#` or `[for cover]...[/for]`.
-
-### Existing Gallery
+### Existing gallery
 
 ```python
 {
@@ -322,82 +142,48 @@ def validate_configuration(self, config: Dict[str, Any]) -> List[str]:
 }
 ```
 
-Use the key that matches the service (`gallery_id`, `gallery_hash`, or another host-specific identifier). Gallery Manager assignment should preserve the real gallery name separately when available.
+Gallery Manager updates the visible identifier. The supported keys are
+`gallery_id`, `gallery_hash` for Pixhost, `album_id` for Imgur and
+`vipr_gal_id` for Vipr. Use one per host. A gallery's display name and private
+upload hash belong to its matching service and ID. Test changing the ID and
+clearing it after a gallery selection.
 
-### Save Raw Links
+## Validation
+
+Use `validate_configuration(config)` for field and cross-field checks.
+It receives the active fields and cover count. Return a list of readable
+errors, or `[]` for valid input. For example, an optional identifier can
+require alphanumeric characters when present.
 
 ```python
-{
-    "type": "checkbox",
-    "key": "save_links",
-    "label": "Save Links.txt",
-    "default": False,
-}
+def validate_configuration(self, config):
+    gallery = config.get("gallery_id", "")
+    if gallery and not gallery.isalnum():
+        return ["Enter a gallery ID containing only letters and digits."]
+    return []
 ```
 
-## Migration From Manual UI
+This hook runs during preference and upload snapshots. Keep it fast and
+free of network access. The field attributes `required`, `min`, `max` and
+`validate` do not trigger validation in the Qt form. The separate
+`required` flag on a credential **is** checked by `issues(creds)`.
 
-1. Find `render_settings()` in the plugin.
-2. List every setting key returned by `get_configuration()`.
-3. Convert each widget into a schema field using the same config key where possible.
-4. Add `value_labels` if old values were host IDs but UI labels were friendlier.
-5. Move cross-field rules into `validate_configuration()`.
-6. Delete manual `render_settings()` and `get_configuration()` unless custom UI is truly required.
-7. Run plugin/schema tests and one source-run upload.
+## Upgrading and testing
 
-Legacy plugins still work, but active maintained plugins should use schemas so service settings stay consistent.
+1. Translate old widget values into supported fields. Remove manual rendering
+   and extraction methods. Preserve saved keys and handle old display labels.
+2. Confirm that each field has an alias, a compatible default and a rule in
+   the settings file schema. Keep API keys and passwords out of preferences.
+3. Test a fresh profile and an older profile. Change hosts, save, reopen and
+   switch back. Check both the visible selection and upload configuration.
+4. Check tooltips and verify invalid inputs appear in Upload Checks.
 
-## Testing Schema Changes
-
-Run:
+Run the focused tests from `frontend` with the development dependencies installed.
 
 ```bash
-(cd frontend && pytest tests/test_plugins.py -v)
-(cd frontend && pytest tests/test_service_settings_contract.py -v)
-(cd frontend && pytest tests/ -v)
+python -m pytest tests/test_plugins.py tests/test_service_settings_contract.py
+python -m pytest tests_qt/test_settings.py tests_qt/test_settings_roundtrip.py
 ```
 
-For UI-affecting schema changes, manually check:
-
-- Defaults render correctly.
-- Saved settings reload correctly.
-- Tooltips show for `help`.
-- Required errors are readable.
-- Number fields clamp/report invalid values.
-- Advanced settings collapse and expand.
-- Upload Checks report validation problems before upload starts.
-
-## Troubleshooting
-
-**Field does not appear**
-
-Check `type` spelling and make sure the field is not inside an unsupported inline group type.
-
-**Value is missing from upload config**
-
-Display-only fields (`label`, `separator`) do not produce config output. Data fields need a `key`.
-
-**Dropdown stores the visible label instead of host value**
-
-Use `value_labels` with stored values in `values`.
-
-**Number value is a string**
-
-Number fields extract integers. Dropdown fields extract strings, even if their values look numeric.
-
-**Tooltip does not show**
-
-Tooltips are attached to labels or checkboxes. Make sure the field has non-empty `help` text and that the widget is not immediately destroyed/re-rendered.
-
-**Manual UI is still used**
-
-If `settings_schema` returns an empty list, the base class falls back to legacy `render_settings()` and `get_configuration()`.
-
-## Related Docs
-
-- [Plugin Creation Guide](PLUGIN_CREATION_GUIDE.md)
-- [Architecture](../ARCHITECTURE.md)
-- [Repository Layout](REPOSITORY_LAYOUT.md)
-
-- **Guide Version:** 2.1
-- **Last Updated:** 2026-06-30
+Related reading includes the [Architecture](../ARCHITECTURE.md) and
+[Repository Layout](REPOSITORY_LAYOUT.md).

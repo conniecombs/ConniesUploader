@@ -15,6 +15,41 @@ import threading
 import time
 
 
+def verification_images(output, stamp):
+    """Draw numbered images locally without requiring a display server."""
+    from PySide6.QtCore import Qt
+    from PySide6.QtGui import QColor, QGuiApplication, QImage, QPainter
+
+    # Qt's offscreen plugin lacks system fonts on Windows. The native plugin
+    # can draw to an image without showing a window.
+    platform = "windows" if sys.platform == "win32" else "offscreen"
+    app = QGuiApplication.instance() or QGuiApplication(
+        ["smoke_imx_gallery", "-platform", platform]
+    )
+    font = app.font()
+    font.setPixelSize(16)
+    files = []
+    for index in (1, 2):
+        path = output / f"imx-verification-{stamp}-{index}.png"
+        canvas = QImage(480, 240, QImage.Format_RGB32)
+        canvas.fill(QColor(28, 54, 80))
+        with QPainter(canvas) as painter:
+            painter.setFont(font)
+            painter.setPen(Qt.white)
+            painter.drawText(
+                32,
+                90,
+                416,
+                150,
+                Qt.AlignLeft | Qt.AlignTop,
+                f"ConniesUploader gallery verification\nImage {index} of 2\n{stamp} UTC",
+            )
+        if not canvas.save(str(path)):
+            raise OSError(f"Cannot write verification image: {path}")
+        files.append(str(path))
+    return files
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -29,7 +64,6 @@ def main():
 
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "frontend"))
     import keyring
-    from PIL import Image, ImageDraw
     from modules.upload_manager import UploadManager
     from modules.imx_api import require_upload_credentials
 
@@ -49,17 +83,7 @@ def main():
         gallery_service = ""
 
     group = Group()
-    group.files = []
-    for index in (1, 2):
-        path = output / f"imx-verification-{stamp}-{index}.png"
-        canvas = Image.new("RGB", (480, 240), (28, 54, 80))
-        ImageDraw.Draw(canvas).text(
-            (32, 90),
-            f"ConniesUploader gallery verification\nImage {index} of 2\n{stamp} UTC",
-            fill="white",
-        )
-        canvas.save(path)
-        group.files.append(str(path))
+    group.files = verification_images(output, stamp)
 
     progress, results = queue.Queue(), queue.Queue()
     manager = UploadManager(progress, results, threading.Event())

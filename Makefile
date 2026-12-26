@@ -21,7 +21,7 @@ endif
 # Build configuration
 GO_FLAGS := -ldflags="-s -w"
 APP_NAME := ConniesUploader
-VERSION := 3.2.0
+VERSION := 4.0.0
 
 # Default target
 all: build
@@ -65,7 +65,7 @@ build-go:
 	@echo "Go sidecar built: $(GO_OUTPUT)"
 
 # Build Python application with the shared packaging script (same as CI/release)
-build-python: build-go
+build-python:
 	@echo "Building Python application..."
 	$(PYTHON) scripts/maintenance/package_app.py
 	@echo "Build complete: $(FINAL_EXE)"
@@ -83,7 +83,7 @@ package: build-python
 # Run tests
 test:
 	@echo "Running tests..."
-	cd frontend && $(PYTHON) -m pytest tests/ -v
+	cd frontend && $(PYTHON) -m pytest tests/ tests_qt/ -v
 	cd backend && go test ./...
 	@echo "Tests complete!"
 
@@ -102,7 +102,7 @@ dev:
 	@echo "Activate with: source venv/bin/activate (Linux/Mac) or venv\Scripts\activate (Windows)"
 
 # Quick build (no clean)
-quick: build-go build-python
+quick: build-python
 
 # Run the application (for testing)
 run: build-go

@@ -5,7 +5,7 @@
 
 Every load-modify-save on these JSON files runs under one process-wide lock
 (the UI thread, the AutoPoster, and the scheduler all write them) and writes
-through a uniquely named temp file. No network or Tk code lives here.
+through a uniquely named temp file. No network or UI code lives here.
 """
 
 from datetime import datetime, timezone
@@ -118,6 +118,17 @@ def extract_thread_id(value: str) -> Optional[str]:
         return match.group(0)
 
     return None
+
+
+def thread_id_from_record(record: object) -> str:
+    """Resolve a saved target, including older records stored as a URL."""
+    if isinstance(record, dict):
+        return (
+            extract_thread_id(str(record.get("thread_id") or ""))
+            or extract_thread_id(str(record.get("url") or ""))
+            or ""
+        )
+    return extract_thread_id(str(record or "")) or ""
 
 
 def _is_supported_vipergirls_url(value: str) -> bool:
@@ -346,7 +357,7 @@ def _backup_corrupt_threads_file(exc: Exception) -> None:
 
 
 @_locked
-def load_saved_threads() -> Dict[str, Dict[str, object]]:
+def load_saved_threads(*, strict: bool = False) -> Dict[str, Dict[str, object]]:
     """Load and migrate saved ViperGirls posting targets."""
     if not os.path.exists(THREADS_FILE):
         return {}
@@ -356,10 +367,14 @@ def load_saved_threads() -> Dict[str, Dict[str, object]]:
             raw_data = json.load(f)
     except Exception as exc:
         _backup_corrupt_threads_file(exc)
+        if strict:
+            raise ThreadTargetError("Could not read saved targets. No changes were saved.") from exc
         return {}
 
     if not isinstance(raw_data, dict):
         _backup_corrupt_threads_file(ValueError("saved thread data is not a JSON object"))
+        if strict:
+            raise ThreadTargetError("Invalid saved targets. No changes were saved.")
         return {}
 
     migrated: Dict[str, Dict[str, object]] = {}
@@ -387,6 +402,40 @@ def save_saved_threads(saved_threads: Dict[str, Dict[str, object]]) -> None:
     """Atomically save normalized ViperGirls posting targets."""
     os.makedirs(_USER_DATA_DIR, exist_ok=True)
     _atomic_write_json(THREADS_FILE, saved_threads)
+
+
+@_locked
+def merge_saved_threads(
+    snapshot: Dict[str, Dict[str, object]], updated: Dict[str, Dict[str, object]]
+) -> Dict[str, Dict[str, object]]:
+    """Apply only edits made since this window's snapshot, or reject the whole edit."""
+    current = load_saved_threads(strict=True)
+    for name in dict.fromkeys((*snapshot, *updated)):
+        before = snapshot.get(name)
+        after = updated.get(name)
+        if before == after:
+            continue
+        latest = current.get(name)
+        if latest != before:
+            # Posting updates last_used_at independently of the target editor.
+            if (
+                latest
+                and before
+                and after
+                and latest["thread_id"] == after["thread_id"]
+                and latest == {**before, "last_used_at": latest["last_used_at"]}
+            ):
+                after = {**after, "last_used_at": latest["last_used_at"]}
+            else:
+                raise ThreadTargetError(
+                    f"'{name}' changed since it was loaded. Refresh the list and reopen the target."
+                )
+        if after is None:
+            del current[name]
+        else:
+            current[name] = after
+    save_saved_threads(current)
+    return current
 
 
 def validate_saved_thread_record(name: str, record: object) -> List[str]:
@@ -499,7 +548,7 @@ def export_saved_threads_file(
 
 @_locked
 def mark_thread_target_used(
-    name: str, timestamp: Optional[str] = None
+    name: str, timestamp: Optional[str] = None, *, expected_id: Optional[str] = None
 ) -> Optional[Dict[str, object]]:
     """Update a saved target's last-used timestamp."""
     target_name = str(name or "").strip()
@@ -512,6 +561,8 @@ def mark_thread_target_used(
 
     used_at = timestamp or _now_iso()
     record = dict(saved_threads[target_name])
+    if expected_id is not None and thread_id_from_record(record) != expected_id:
+        return None
     record["last_used_at"] = used_at
     record["updated_at"] = record.get("updated_at") or used_at
     saved_threads[target_name] = record
@@ -550,25 +601,30 @@ def _canonical_history_entry(entry: Dict[str, Any]) -> Dict[str, str]:
     }
 
 
-@_locked
-def load_posting_history() -> List[Dict[str, str]]:
-    """Load persisted ViperGirls posting history."""
-    if not os.path.exists(POSTING_HISTORY_FILE):
-        return []
-
+def _read_posts(path: str, *, strict: bool) -> List[Dict[str, Any]]:
+    """An unreadable queue can display as empty but must never be overwritten on append."""
     try:
-        with open(POSTING_HISTORY_FILE, "r", encoding="utf-8") as f:
-            raw_data = json.load(f)
-    except Exception as exc:
-        _backup_corrupt_json_file(POSTING_HISTORY_FILE, exc)
+        with open(path, "r", encoding="utf-8") as source:
+            entries = json.load(source)
+        if not isinstance(entries, list) or (
+            strict and not all(isinstance(e, dict) for e in entries)
+        ):
+            raise ValueError("Expected a list of posts.")
+        return entries
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError, RecursionError) as exc:
+        if not isinstance(exc, OSError):
+            _backup_corrupt_json_file(path, exc)
+        if strict:
+            raise OSError("Could not read the existing posts. No changes were saved.") from exc
         return []
 
-    if not isinstance(raw_data, list):
-        _backup_corrupt_json_file(
-            POSTING_HISTORY_FILE, ValueError("posting history is not a JSON list")
-        )
-        return []
 
+@_locked
+def load_posting_history(*, strict: bool = False) -> List[Dict[str, str]]:
+    """Load persisted ViperGirls posting history."""
+    raw_data = _read_posts(POSTING_HISTORY_FILE, strict=strict)
     return [_canonical_history_entry(item) for item in raw_data if isinstance(item, dict)][
         -POSTING_HISTORY_LIMIT:
     ]
@@ -588,7 +644,7 @@ def save_posting_history(history: List[Dict[str, Any]]) -> None:
 def append_posting_history(entry: Dict[str, Any]) -> Dict[str, str]:
     """Append one ViperGirls posting attempt to history."""
     normalized = _canonical_history_entry(entry)
-    history = load_posting_history()
+    history = load_posting_history(strict=True)
     history.append(normalized)
     save_posting_history(history)
     return normalized
@@ -597,17 +653,6 @@ def append_posting_history(entry: Dict[str, Any]) -> Dict[str, str]:
 def clear_posting_history() -> None:
     """Clear persisted ViperGirls posting history."""
     save_posting_history([])
-
-
-def _read_json_file(filepath: str, fallback: Any) -> Any:
-    if not os.path.exists(filepath):
-        return fallback
-    try:
-        with open(filepath, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception as exc:
-        _backup_corrupt_json_file(filepath, exc)
-        return fallback
 
 
 def _parse_scheduled_time(value: str) -> Optional[datetime]:
@@ -627,7 +672,7 @@ def _canonical_scheduled_post(entry: Dict[str, Any]) -> Dict[str, str]:
     thread_id = extract_thread_id(str(entry.get("thread_id") or "")) or ""
     scheduled_time = str(entry.get("scheduled_time") or "")
     status = str(entry.get("status") or "pending").strip().lower() or "pending"
-    if status not in {"pending", "posted", "failed"}:
+    if status not in {"pending", "unconfirmed", "posted", "failed"}:
         status = "pending"
     return {
         "id": str(entry.get("id") or ""),
@@ -642,14 +687,9 @@ def _canonical_scheduled_post(entry: Dict[str, Any]) -> Dict[str, str]:
 
 
 @_locked
-def load_scheduled_posts() -> List[Dict[str, str]]:
+def load_scheduled_posts(*, strict: bool = False) -> List[Dict[str, str]]:
     """Load persisted ViperGirls scheduled posts."""
-    raw_data = _read_json_file(SCHEDULED_POSTS_FILE, [])
-    if not isinstance(raw_data, list):
-        _backup_corrupt_json_file(
-            SCHEDULED_POSTS_FILE, ValueError("scheduled posts data is not a JSON list")
-        )
-        return []
+    raw_data = _read_posts(SCHEDULED_POSTS_FILE, strict=strict)
     return [_canonical_scheduled_post(item) for item in raw_data if isinstance(item, dict)]
 
 
@@ -674,21 +714,27 @@ def add_scheduled_post(post: Dict[str, Any]) -> Dict[str, str]:
     if _parse_scheduled_time(normalized["scheduled_time"]) is None:
         raise ViperPostError("Scheduled post time is invalid.")
 
-    posts = [item for item in load_scheduled_posts() if item.get("id") != normalized["id"]]
+    posts = [
+        item for item in load_scheduled_posts(strict=True) if item.get("id") != normalized["id"]
+    ]
     posts.append(normalized)
     save_scheduled_posts(posts)
     return normalized
 
 
 @_locked
-def cancel_scheduled_post(post_id: str) -> bool:
-    """Remove a pending scheduled post by ID."""
+def cancel_scheduled_post(post_id: str, *, expected: Optional[Dict[str, str]] = None) -> bool:
+    """Remove a pending post, optionally only if the displayed snapshot still matches."""
     clean_id = str(post_id or "").strip()
-    posts = load_scheduled_posts()
+    posts = load_scheduled_posts(strict=True)
     kept = [
         post
         for post in posts
-        if not (post.get("id") == clean_id and post.get("status") == "pending")
+        if not (
+            post.get("id") == clean_id
+            and post.get("status") == "pending"
+            and (expected is None or post == expected)
+        )
     ]
     if len(kept) == len(posts):
         return False
@@ -698,32 +744,14 @@ def cancel_scheduled_post(post_id: str) -> bool:
 
 @_locked
 def set_scheduled_post_status(
-    post_id: str, status: str, error: str = ""
+    post_id: str, status: str, error: str = "", *, expected: Optional[Dict[str, str]] = None
 ) -> Optional[Dict[str, str]]:
-    """Update one scheduled post on disk and return it, or None if unknown."""
+    """Update one post atomically, skipping removed or replaced snapshots."""
     clean_id = str(post_id or "").strip()
-    posts = load_scheduled_posts()
-    updated = _update_scheduled_post_status(posts, clean_id, status, error)
-    match = next((item for item in updated if item.get("id") == clean_id), None)
-    if match is None:
+    posts = load_scheduled_posts(strict=True)
+    match = next((item for item in posts if item.get("id") == clean_id), None)
+    if match is None or (expected is not None and match != expected):
         return None
-    save_scheduled_posts(updated)
+    match.update(status=status, error=error)
+    save_scheduled_posts(posts)
     return match
-
-
-def _update_scheduled_post_status(
-    posts: List[Dict[str, str]],
-    post_id: str,
-    status: str,
-    error: str = "",
-) -> List[Dict[str, str]]:
-    updated = []
-    for post in posts:
-        if post.get("id") == post_id:
-            item = dict(post)
-            item["status"] = status
-            item["error"] = error
-            updated.append(item)
-        else:
-            updated.append(post)
-    return updated

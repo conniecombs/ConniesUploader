@@ -8,7 +8,7 @@ from loguru import logger
 import os
 
 # --- Version ---
-APP_VERSION = "3.2.0"
+APP_VERSION = "4.0.0"
 USER_AGENT = f"ConniesUploader/{APP_VERSION}"
 
 # --- Constants ---
@@ -104,15 +104,6 @@ MAX_FILE_SIZE = 100 * 1024 * 1024  # 100 MiB = 104,857,600 bytes
 MAX_FILENAME_LENGTH = 255
 MAX_SCAN_FILES = 1000  # Maximum images accepted from a single scan/batch
 
-# UI Update Intervals
-UI_UPDATE_INTERVAL_MS = 10
-UI_QUEUE_MAXSIZE = 2000
-UI_QUEUE_BATCH_SIZE = 25
-PROGRESS_UPDATE_BATCH_SIZE = 50
-UI_CLEANUP_INTERVAL_MS = 30000  # 30 seconds - cleanup orphaned images
-UI_DROP_TARGET_DELAY_MS = 100  # Delay before registering drop targets after widget creation
-UI_GALLERY_REFRESH_DELAY_MS = 200  # Gallery manager refresh delay
-
 # Keyring Services
 KEYRING_SERVICE_API = "ImageUploader:imx_api_key"
 KEYRING_SERVICE_USER = "ImageUploader:imx_username"
@@ -132,16 +123,25 @@ logger.remove()
 # Only log to stderr if it exists (fixes EXE crash)
 if sys.stderr:
     logger.add(sys.stderr, level="INFO")
-logger.add(
-    CRASH_LOG_FILE,
-    rotation="1 MB",
-    retention="10 days",
-    level="DEBUG",
-    backtrace=True,
-    # Keep diagnose disabled so exception logs do not leak local variables such
-    # as credentials, tokens, API keys, or file-system paths in production logs.
-    diagnose=False,
-)
+# Explorer and read-only application folders can supply an unwritable
+# working directory. Keep logging best-effort so the window can still open.
+for _log_path in dict.fromkeys((CRASH_LOG_FILE, os.path.join(USER_DATA_DIR, "crash_log.log"))):
+    try:
+        logger.add(
+            _log_path,
+            rotation="1 MB",
+            retention="10 days",
+            level="DEBUG",
+            backtrace=True,
+            # Keep local variables, including account secrets, out of exceptions.
+            diagnose=False,
+        )
+    except OSError:
+        continue
+    CRASH_LOG_FILE = _log_path
+    break
+else:
+    logger.warning("Could not open the application log.")
 
 
 def natural_sort_key(s: str):

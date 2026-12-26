@@ -18,8 +18,9 @@ import sys
 import threading
 import time
 import uuid
+from contextlib import closing
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, TextIO, Tuple
 
 from loguru import logger
 
@@ -72,6 +73,14 @@ class SidecarBridge:
         if instance and instance.is_process_alive():
             logger.info(f"Worker count changed to {new_count}; restarting sidecar")
             instance.restart_for_config_change()
+
+    @classmethod
+    def shutdown_if_started(cls) -> None:
+        """Close an existing bridge without starting one for an idle window."""
+        with cls._instance_lock:
+            instance = cls._instance
+        if instance is not None and not instance._shutdown_requested.is_set():
+            instance.shutdown()
 
     @classmethod
     def get(cls) -> "SidecarBridge":
@@ -231,9 +240,15 @@ class SidecarBridge:
         if proc is None or proc.stdout is None:
             return
 
+        # Only the reader closes its own pipe. Closing from shutdown could
+        # block on readline if another process inherited the write end.
+        with closing(proc.stdout) as stream:
+            self._read_events(stream, generation)
+
+    def _read_events(self, stream: TextIO, generation: int) -> None:
         while not self._shutdown_requested.is_set():
             try:
-                line = proc.stdout.readline()
+                line = stream.readline()
             except OSError as exc:
                 logger.error(f"Sidecar stdout read failed: {exc}")
                 self._process_exited(generation)
@@ -280,7 +295,16 @@ class SidecarBridge:
             return
         if reader is not None:
             reader.join(self.exit_report_grace_seconds)
-        self._process_exited(generation)
+        try:
+            self._process_exited(generation)
+        finally:
+            # A crash bypasses _terminate_process. Clean up the pipe only
+            # after reporting the exit. self.proc may already be a replacement.
+            if proc.stdin is not None and not proc.stdin.closed:
+                try:
+                    proc.stdin.close()
+                except OSError:
+                    pass  # flushing a broken pipe
 
     def _process_exited(self, generation: int) -> None:
         """Tell listeners a process died, then restart it.
@@ -552,9 +576,8 @@ class SidecarBridge:
                 return generation
             except (BrokenPipeError, OSError, ValueError) as exc:
                 logger.error(f"Send error: {exc}")
-        # Restart off this thread and without cmd_lock: the restart backs off
-        # for seconds, and other senders (Stop's cancel on the Tk thread
-        # among them) must fail fast meanwhile, not wait for it.
+        # Restart in the background without holding cmd_lock. The restart
+        # backs off for seconds and must leave the UI free to cancel.
         threading.Thread(target=self._handle_crash, name="SidecarRestart", daemon=True).start()
         return None
 

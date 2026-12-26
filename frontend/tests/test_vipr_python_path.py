@@ -309,15 +309,15 @@ def test_the_upload_goes_to_the_endpoint_with_vipr_s_query(endpoint, url):
             {"gallery_id": "batch1", "vipr_gal_id": "drop2", "selected_gallery_id": "pick3"},
             "batch1",
         ),
-        # Then the gallery chosen in the dropdown.
+        # Then the explicit Vipr gallery ID.
         ({"vipr_gal_id": "drop2", "selected_gallery_id": "pick3"}, "drop2"),
-        # A Gallery Manager pick fills in a dropdown gallery whose id is not known yet.
+        # Older profiles may have a gallery name and a separate Gallery Manager ID.
         (
             {"vipr_gal_id": "0", "vipr_gallery_name": "Summer", "selected_gallery_id": "pick3"},
             "pick3",
         ),
         ({"selected_gallery_id": "pick3"}, "pick3"),
-        # "None" in the dropdown means no gallery, whatever was picked before.
+        # An explicit "None" clears the previous selection.
         ({"vipr_gal_id": "0", "vipr_gallery_name": "None", "selected_gallery_id": "pick3"}, "0"),
         ({}, "0"),
     ],

@@ -8,6 +8,7 @@ Complete guide to the current documentation for Connie's Uploader.
 | --- | --- |
 | Install, build, run, and understand the project at a glance | [README](../README.md) |
 | Learn the app as a user | [User Tutorial](guides/USER_TUTORIAL.md) |
+| Upgrade a 3.x profile or check scheduled posting | [Version 4.0.0](releases/RELEASE_NOTES_v4.0.0.md) |
 | Master the Template Editor, loops, and formats | [Template Editor Tutorial](guides/TEMPLATE_EDITOR_TUTORIAL.md) |
 | Fix source/build/package problems | [Build Troubleshooting](guides/BUILD_TROUBLESHOOTING.md) |
 | Understand the Python/Go architecture | [Architecture](ARCHITECTURE.md) |
@@ -23,7 +24,7 @@ Complete guide to the current documentation for Connie's Uploader.
 - [README](../README.md) covers features, installation, usage, data locations, architecture summary, CI/security/release workflows, and common troubleshooting.
 - [User Tutorial](guides/USER_TUTORIAL.md) is the detailed user walkthrough with examples for uploads, folders, galleries, templates, covers, ViperGirls posting, output files, settings, troubleshooting, and internal mechanics.
 - [Template Editor Tutorial](guides/TEMPLATE_EDITOR_TUTORIAL.md) is the complete guide to custom templates, format families (BBCode, Markdown, HTML), loops (`[for image]`, `[for cover]`), separators, conditionals, and copy-paste recipes.
-- [Build Troubleshooting](guides/BUILD_TROUBLESHOOTING.md) covers sidecar lookup, PyInstaller packaging, Tkinter bundling, plugin bundling, toolchain setup, cleanup, and bug-report details.
+- [Build Troubleshooting](guides/BUILD_TROUBLESHOOTING.md) covers sidecar lookup, PyInstaller packaging, Qt platform plugins, plugin bundling, toolchain setup, cleanup, and bug-report details.
 
 ## Current Developer Docs
 
@@ -37,11 +38,13 @@ Complete guide to the current documentation for Connie's Uploader.
 ## Implementation Plans
 
 - [RAM-First Archives and File-Host Uploads](plans/RAM_FIRST_FILE_HOST_IMPLEMENTATION_PLAN.md) is the detailed proposal for RAM-backed ZIP creation, explicit disk opt-in, a reusable provider engine, Rapidgator integration, recovery, forum posting, implementation milestones, and acceptance tests. It describes planned work, not shipped functionality.
-- [PySide6 UI Migration Proposal](plans/PYSIDE6_UI_MIGRATION_PLAN.md) outlines a prototype and the evidence needed to decide whether to migrate from CustomTkinter to PySide6.
+- [PySide6 migration record](plans/PYSIDE6_UI_MIGRATION_PLAN.md) records the completed switch to Qt in 4.0.0.
 - [v3.2.0 Python-owned upload sessions and parsing](plans/V3_2_0_PYTHON_UPLOAD_PARSING_DESIGN.md): implemented in v3.2.0 (M1–M4); removing the legacy Go hooks (M5) is still planned.
 
 ## Release Docs
 
+- [4.0.0 desktop and upgrade notes](releases/RELEASE_NOTES_v4.0.0.md)
+- [Desktop guide](guides/DESKTOP.md)
 - [Current Release Notes](releases/RELEASE_NOTES.md)
 - [v3.1.3 Release Notes](releases/RELEASE_NOTES_v3.1.3.md)
 - [v3.1.2 Release Notes](releases/RELEASE_NOTES_v3.1.2.md)
@@ -104,12 +107,15 @@ docs/
 │   └── README.md
 ├── guides/
 │   ├── BUILD_TROUBLESHOOTING.md
+│   ├── DESKTOP.md
 │   ├── PLUGIN_CREATION_GUIDE.md
 │   ├── REPOSITORY_LAYOUT.md
 │   ├── SCHEMA_PLUGIN_GUIDE.md
 │   └── USER_TUTORIAL.md
 ├── releases/
 │   ├── RELEASE_NOTES.md
+│   ├── RELEASE_NOTES_v4.0.0.md
+│   ├── RELEASE_NOTES_v3.2.0.md
 │   ├── RELEASE_NOTES_v3.1.3.md
 │   ├── RELEASE_NOTES_v3.1.2.md
 │   ├── RELEASE_NOTES_v3.1.1.md
@@ -137,6 +143,11 @@ docs/
 ```
 
 ## Recent Documentation Updates
+
+### 2026-12-21
+
+- Updated the desktop guide, tutorial, screenshot and build instructions for PySide6.
+- Documented 3.x upgrades, scheduler activation and the 4.0.0 packaging checks.
 
 ### 2026-11-03
 
@@ -201,7 +212,7 @@ docs/
 - Updated active docs for Gallery Manager cache/pins/last-used behavior.
 - Updated architecture docs to describe the current plugin-first sidecar model and remaining Go service helpers.
 - Updated contributor and plugin docs for automatic plugin discovery, current schema settings, current build commands, and current test commands.
-- Updated build troubleshooting for PyInstaller hooks, Tkinter/Tcl bundling, plugin bundling, and current Go/Python toolchain expectations.
+- Updated build troubleshooting for Qt platform drivers, plugin packaging and the Go and Python toolchains.
 - Added documentation for current Template Manager, cover, ViperGirls, repository cleanup, and user tutorial improvements in `CHANGELOG.md`.
 - Refreshed the Template Editor screenshot to show search, template actions, categorized placeholders, and current cover controls.
 
@@ -218,7 +229,5 @@ docs/
 - Update plugin docs when plugin discovery, schema fields, request specs, or packaging hidden imports change.
 - Keep historical docs clearly separated from current guidance.
 
-- **Last Updated:** 2026-11-20
-- **Documentation Version:** 3.2.0
-- **Project Version:** v3.2.0
+- Last updated on 2026-12-21 for version 4.0.0.
 

@@ -39,35 +39,6 @@ def test_plugin_metadata_says_who_implements_the_upload():
         assert plugin.metadata["implementation"] == "python", plugin.id
 
 
-def test_preflight_still_checks_the_sidecar_for_python_path_hosts():
-    from types import SimpleNamespace
-
-    from modules.ui.main_window import UploaderApp
-    from tests.app_factory import make_app
-
-    class DeadBridge:
-        def is_process_alive(self):
-            return False
-
-        def _start_process(self):
-            return False
-
-    app = make_app()
-    app.upload_manager = SimpleNamespace(bridge=DeadBridge())
-    issues = []
-    UploaderApp._preflight_check_sidecar(app, PixhostPlugin(), issues)
-    assert issues == [
-        "Upload engine is not running. Run build_uploader.bat to rebuild the bundled sidecar."
-    ]
-
-    class Standalone:
-        metadata = {"implementation": "python"}
-
-    issues = []
-    UploaderApp._preflight_check_sidecar(app, Standalone(), issues)
-    assert issues == [], "a plugin that uploads without the sidecar needs no engine"
-
-
 def test_every_host_parses_its_own_responses():
     for plugin in (
         ImxPlugin(),

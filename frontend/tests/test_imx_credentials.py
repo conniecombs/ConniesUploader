@@ -8,30 +8,19 @@ from unittest.mock import Mock
 
 import pytest
 
-from modules.gallery_manager import GalleryManager
 from modules.gallery_service import GalleryService, GalleryStatus
 from modules.imx_api import ImxApiError
 from modules.plugins.imx import ImxPlugin
-from modules.ui.main_window import UploaderApp
-from tests.app_factory import make_app
 
 CREDS = {"imx_user": "test-user", "imx_pass": "test-password", "imx_api": "test-key"}
 
 
 @pytest.mark.parametrize("missing", ["imx_user", "imx_pass", "imx_api"])
 @pytest.mark.parametrize("auto_gallery", [False, True])
-def test_upload_policy_blocks_ui_and_runtime_when_a_credential_is_missing(missing, auto_gallery):
+def test_upload_policy_blocks_runtime_when_a_credential_is_missing(missing, auto_gallery):
     creds = {**CREDS, missing: " \t "}
     plugin = ImxPlugin()
-    app = make_app()
-    app.creds = creds
-    app.service_plugins = {"imx.to": plugin}
     cfg = {"auto_gallery": auto_gallery}
-    readiness = app._host_readiness_for("imx.to", cfg)
-    assert readiness["level"] == "error" and readiness["action_required"]
-    issues = []
-    app._preflight_check_credentials(plugin, cfg, issues)
-    assert len(issues) == 1
     group = SimpleNamespace(title="Test", gallery_service="imx.to", gallery_id="existing")
     with pytest.raises(ImxApiError):
         plugin.prepare_group(group, cfg, {"pending_files": ["first.png"]}, creds)
@@ -78,30 +67,3 @@ def test_first_image_gallery_creation_also_obeys_upload_policy(monkeypatch, miss
     assert result.status == GalleryStatus.MISSING_CREDENTIALS
     assert "uploads require" in result.message
     upload.assert_not_called()
-
-
-def test_gallery_manager_does_not_open_cached_imx_management_without_api_key():
-    manager = GalleryManager.__new__(GalleryManager)
-    manager.creds = {**CREDS, "imx_api": ""}
-    manager._update_service_mode = Mock()
-    manager._selected_service = lambda: "imx.to"
-    manager._render_result_message = Mock()
-    manager.gallery_cache = Mock()
-    manager._load_cached_or_refresh()
-    result = manager._render_result_message.call_args.args[0]
-    assert result.status == GalleryStatus.MISSING_CREDENTIALS
-    manager.gallery_cache.records_for_service.assert_not_called()
-
-
-def test_gallery_manager_checks_upload_credentials_before_choosing_image(monkeypatch):
-    manager = GalleryManager.__new__(GalleryManager)
-    manager.creds = {"imx_api": "key"}
-    manager.ent_name = Mock()
-    manager.ent_name.get.return_value = "Test"
-    manager._selected_service = lambda: "imx.to"
-    manager._set_status = Mock()
-    choose = Mock()
-    monkeypatch.setattr("modules.gallery_manager.filedialog.askopenfilename", choose)
-    manager._create_gallery()
-    choose.assert_not_called()
-    assert "username and password" in manager._set_status.call_args.args[0]

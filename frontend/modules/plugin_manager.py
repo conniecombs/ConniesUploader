@@ -43,7 +43,7 @@ class PluginManager:
         logger.debug(f"Found {len(plugin_modules)} potential plugin modules: {plugin_modules}")
 
         for module_name in sorted(plugin_modules):
-            if module_name in ["__init__", "base", "schema_renderer", "helpers"]:
+            if module_name in ["__init__", "base", "helpers"]:
                 logger.debug(f"Skipping special module: {module_name}")
                 continue
             if module_name.endswith("_legacy"):

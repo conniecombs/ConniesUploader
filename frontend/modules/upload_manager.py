@@ -30,6 +30,7 @@ from .transport import (
     close_transport_session,
     open_transport_session,
 )
+from .upload_plan import UploadGroup, cover_files, gallery_config
 from .upload_results import UploadResult, collect_secrets, redact_secrets
 from .upload_sessions import PostProcessingPool, SessionState
 
@@ -138,6 +139,7 @@ class UploadManager:
     ) -> None:
         self.progress_queue = progress_queue
         self.result_queue = result_queue
+        self._ui_generation: int | None = None
         self.cancel_event = cancel_event
         self.bridge = SidecarBridge.get()
         self.plugin_manager = PluginManager()
@@ -216,12 +218,22 @@ class UploadManager:
         self._deliver(ended)
         return True
 
+    def _progress(self, kind: str, target: str | int | None, value: Any) -> tuple:
+        """Keep queued events tied to the rows present when they were collected."""
+        item = (kind, target, value)
+        if getattr(self, "_ui_generation", None) is None:
+            return item  # non-UI consumers use the three-field protocol
+        return (*item, self._ui_generation)
+
+    def _status(self, file_path: str | None, status: str) -> tuple:
+        return self._progress("status", file_path, status)
+
     def _end_job(self, job_id: str, status_text: str) -> List[Tuple[queue.Queue, Any]]:
         """End every unfinished file of a job the sidecar will no longer report on.
 
         Call with ``_jobs_lock`` held, then pass the returned queue items to
-        ``_deliver`` after releasing it: the UI queues are bounded and only the
-        Tk thread drains them, and the Tk thread takes ``_jobs_lock`` too.
+        ``_deliver`` after releasing it. The UI thread drains the queues and
+        takes ``_jobs_lock`` too. A blocked put could deadlock it.
         A file whose result already arrived only lost its closing "Done";
         every other unfinished file gets ``status_text`` (a failure or
         "Cancelled").
@@ -233,11 +245,11 @@ class UploadManager:
         for file_path in files:
             if file_path in self._awaiting_done:
                 self._awaiting_done.discard(file_path)
-                items.append((self.progress_queue, ("status", file_path, "Done")))
+                items.append((self.progress_queue, self._status(file_path, "Done")))
             elif file_path in self.active_files:
                 self.active_files.discard(file_path)
                 items.append((self.result_queue, (file_path, "", "")))
-                items.append((self.progress_queue, ("status", file_path, status_text)))
+                items.append((self.progress_queue, self._status(file_path, status_text)))
                 ended.append(file_path)
         # A raw job's files whose raw result arrived are left to their parser.
         self._session_sidecar_job_done(job_id, ended)
@@ -246,13 +258,12 @@ class UploadManager:
     def _deliver(self, items: List[Tuple[queue.Queue, Any]]) -> None:
         """Put collected items on the UI queues. Never call with ``_jobs_lock`` held.
 
-        A put waits for the Tk thread to make room, but gives up on a queue a
-        new upload replaced (start_upload swaps in a new result queue), since
-        nobody reads the old one any more.
+        When a bounded queue is full, wait for the UI to make room. Stop
+        waiting if a new upload replaces the queue and leaves it unread.
         """
         for target, item in items:
             while True:
-                if target is not self.result_queue and target is not self.progress_queue:
+                if target is not self.progress_queue and target is not self.result_queue:
                     logger.debug("Dropping an item for a UI queue a new upload replaced")
                     break
                 try:
@@ -274,28 +285,32 @@ class UploadManager:
         """Ask the sidecar to abort every queued and in-flight job of this batch."""
         # The batch's own token stops its dispatch even after start_upload
         # clears the shared cancel_event for the next batch.
-        self._batch_cancel.set()
-        batch_id = self.current_batch_id
+        with self._jobs_lock:
+            token = self._batch_cancel
+            token.set()
+            batch_id = self.current_batch_id
         if not batch_id:
             return
         logger.info(f"Cancelling sidecar batch {batch_id}")
         if self.bridge.send_cmd({"action": "cancel", "batch_id": batch_id}):
             return
         # Nothing will report these files any more: end them here so Stop
-        # always finishes the batch. Off the Tk thread, which drains the
-        # bounded queues these statuses go to.
+        # always finishes the batch. Keep delivery off the UI thread so
+        # it can continue draining the queues.
         logger.warning(f"Sidecar unreachable; cancelling batch {batch_id} locally")
         threading.Thread(
-            target=self._end_all_jobs,
-            args=("Cancelled",),
+            target=self._cancel_unreachable_batch,
+            args=(batch_id, token),
             name="UploadManagerCancel",
             daemon=True,
         ).start()
 
-    def _end_all_jobs(self, status_text: str) -> None:
-        """End every job; the sidecar is gone or unreachable, and so are its sessions."""
+    def _cancel_unreachable_batch(self, batch_id: str, token: threading.Event) -> None:
+        """A delayed Stop after Clear List must leave the next batch alone."""
         with self._jobs_lock:
-            ended = self._end_all_jobs_locked(status_text)
+            if batch_id != self.current_batch_id or self._token_superseded(token):
+                return
+            ended = self._end_all_jobs_locked("Cancelled")
         self._deliver(ended)
 
     def _end_all_jobs_locked(self, status_text: str) -> List[Tuple[queue.Queue, Any]]:
@@ -307,12 +322,27 @@ class UploadManager:
         return ended
 
     def start_batch(
-        self, pending_by_group: Dict[Any, List[str]], cfg: Dict[str, Any], creds: Dict[str, str]
+        self,
+        pending_by_group: Dict[Any, List[str]],
+        cfg: Dict[str, Any],
+        creds: Dict[str, str],
+        *,
+        result_queue: queue.Queue | None = None,
+        ui_generation: int | None = None,
     ) -> str:
         """Submit a batch of groups to the persistent Go sidecar.
 
-        Returns the batch id attached to every job of this batch.
+        The UI supplies a generation and calls this on the main thread. Snapshot
+        its groups here so no worker needs to read a widget. Non-UI callers
+        already pass plain groups that plugins can update in place.
         """
+        if ui_generation is not None:
+            pending_by_group = {
+                UploadGroup(group): list(files) for group, files in pending_by_group.items()
+            }
+            cfg = cfg.copy()
+            creds = creds.copy()
+
         with self._lifecycle_lock:
             self._stop_events.clear()
             batch_id = uuid.uuid4().hex
@@ -324,12 +354,17 @@ class UploadManager:
                 # its files can go out under this batch's id.
                 self._batch_cancel.set()
                 logger.warning("Previous upload dispatch still running; the new batch waits for it")
-                self._reset_jobs(None)
             else:
                 previous = None
-                self._reset_jobs(batch_id)
             batch_cancel = threading.Event()
-            self._batch_cancel = batch_cancel
+            with self._jobs_lock:
+                self._batch_cancel = batch_cancel
+                # Switch the UI destinations atomically with the job registry.
+                # A worker ending old jobs must never capture the new result queue.
+                if result_queue is not None:
+                    self.result_queue = result_queue
+                self._ui_generation = ui_generation
+                self._reset_jobs(None if previous is not None else batch_id)
 
             if not self._listener_registered:
                 self.bridge.add_listener(self.event_queue)
@@ -358,6 +393,7 @@ class UploadManager:
         With ``batch_id``, that batch also becomes the current one.
         """
         with self._jobs_lock:
+            self.active_files.clear()
             self._job_files = {}
             self._job_generation = {}
             self._awaiting_done = set()
@@ -386,12 +422,6 @@ class UploadManager:
             self._reset_jobs(batch_id)
         self._dispatch_jobs(pending_by_group, cfg, creds, batch_cancel)
 
-    def _cancel_undispatched(self, files: List[str]) -> None:
-        """Give files that never reached the sidecar a terminal Cancelled state."""
-        for file_path in files:
-            self.result_queue.put((file_path, "", ""))
-            self.progress_queue.put(("status", file_path, "Cancelled"))
-
     def _dispatch_jobs(
         self,
         pending_by_group: Dict[Any, List[str]],
@@ -399,211 +429,132 @@ class UploadManager:
         creds: Dict[str, str],
         batch_cancel: threading.Event | None = None,
     ) -> None:
-        """Send job JSON payloads to the Go process via the sidecar bridge.
-
-        ``batch_cancel`` is this batch's own cancel token (start_batch passes
-        it): start_upload clears the shared cancel_event for the next batch,
-        which must not revive a cleared batch's dispatch.
-        """
-        logger.info("--- Starting Phase 1: Gallery Creation ---")
-        failed_groups: Dict[Any, str] = {}
-        completed_files: set[str] = set()
+        """Prepare every gallery first, then dispatch only files still needing upload."""
         cfg = cfg.copy()
         cfg["service"] = config.normalize_service_id(cfg.get("service", ""))
-        own_token = batch_cancel
-        if batch_cancel is None:
-            batch_cancel = self.cancel_event
-
-        def cancelled() -> bool:
-            return batch_cancel.is_set() or self.cancel_event.is_set()
-
-        def superseded() -> bool:
-            # A newer batch started: this one was cleared and its rows are
-            # gone; the new batch may hold rows for the same files.
-            return own_token is not None and own_token is not self._batch_cancel
-
-        # Session jobs started by _send_job belong to this batch's token.
-        self._dispatch_token = own_token
+        # The shared event is cleared on Start. The dispatch token stays
+        # cancelled even if another batch starts while a host call is running.
+        self._dispatch_token = batch_cancel
+        stop = batch_cancel or self.cancel_event
         try:
-            for group_obj, files in pending_by_group.items():
-                if cancelled():
-                    if superseded():
-                        return
-                    for remaining in pending_by_group.values():
-                        self._cancel_undispatched(
-                            [fp for fp in remaining if fp not in completed_files]
-                        )
+            completed, failures = self._prepare_galleries(pending_by_group, cfg, creds, stop)
+            for group, files in pending_by_group.items():
+                if self._dispatch_superseded():
                     return
-
-                service_id = cfg.get("service", "")
-                plugin = self.plugin_manager.get_plugin(service_id)
-
-                if plugin and hasattr(plugin, "prepare_group"):
-                    try:
-                        cover_files = self._explicit_cover_files_for_group(group_obj, files)
-                        if cover_files is None:
-                            cover_files = group_obj.files[: self._cover_count_for_service(cfg)]
-                        context: Dict[str, Any] = {
-                            "pending_files": list(files),
-                            "cover_files": cover_files,
-                            "cancel_event": batch_cancel,
-                        }
-                        temp_cfg = cfg.copy()
-                        if service_id == "imx.to" and cfg.get("auto_gallery") and files:
-                            self.progress_queue.put(
-                                ("status", files[0], "Creating IMX gallery with first image...")
-                            )
-                        plugin.prepare_group(group_obj, temp_cfg, context, creds)
-                        if superseded():
-                            return  # cleared while the host call ran
-
-                        for file_path, image_url, thumb_url in context.get("completed_uploads", []):
-                            completed_files.add(file_path)
-                            gallery_url = getattr(group_obj, "gallery_url", "")
-                            if gallery_url:
-                                self.progress_queue.put(("gallery_url", file_path, gallery_url))
-                            self.result_queue.put(
-                                (
-                                    file_path,
-                                    image_url,
-                                    self._canonicalize_imx_thumbnail_url(thumb_url),
-                                )
-                            )
-                            # Preparation uploads bypass the sidecar's terminal status event.
-                            self.progress_queue.put(("status", file_path, "Done"))
-                        if service_id == "imx.to" and getattr(group_obj, "gallery_id", ""):
-                            self._remember_imx_gallery_use(
-                                group_obj,
-                                {
-                                    "gallery_id": group_obj.gallery_id,
-                                    "selected_gallery_name": group_obj.gallery_name,
-                                    "selected_gallery_url": group_obj.gallery_url,
-                                },
-                            )
-
-                        for gal_data in context.get("created_galleries", []):
-                            self.progress_queue.put(("register_pix_gal", None, gal_data))
-                            logger.info(
-                                f"Registered gallery for finalization: {gal_data.get('gallery_hash')}"
-                            )
-                    except Exception as exc:
-                        logger.error(f"Failed to prepare group {group_obj.title}: {exc}")
-                        failed_groups[group_obj] = str(exc)
-
-            logger.info("--- Starting Phase 2: Upload Dispatch ---")
-
-            for group_obj, files in pending_by_group.items():
-                files = [file_path for file_path in files if file_path not in completed_files]
-                if not files:
+                pending = [fp for fp in files if fp not in completed]
+                if self._token_cancelled(stop):
+                    self._finish_files(pending, "Cancelled")
+                    continue
+                if group in failures:
+                    self._finish_files(pending, f"error: preparation failed - {failures[group]}")
                     continue
 
-                if cancelled():
-                    if not superseded():
-                        self._cancel_undispatched(files)
+                group_cfg = gallery_config(group, cfg)
+                if cfg["service"] == "imx.to":
+                    # Even a one-image gallery (only the seed) belongs in the cache.
+                    self._remember_imx_gallery_use(group, group_cfg)
+                if not pending:
                     continue
-
-                if group_obj in failed_groups:
-                    err_msg = f"error: preparation failed - {failed_groups[group_obj]}"
-                    for file_path in files:
-                        self.result_queue.put((file_path, "", ""))
-                        self.progress_queue.put(("status", file_path, err_msg))
-                    continue
-
-                group_cfg = cfg.copy()
-
-                pix_data = getattr(group_obj, "pix_data", None)
-                if isinstance(pix_data, dict):
-                    gallery_upload_hash = pix_data.get("gallery_upload_hash")
-                    if gallery_upload_hash:
-                        group_cfg["gallery_upload_hash"] = gallery_upload_hash
-
-                if (
-                    hasattr(group_obj, "gallery_id")
-                    and group_obj.gallery_id
-                    and self._gallery_is_for_service(group_obj, group_cfg.get("service", ""))
-                ):
-                    gid = group_obj.gallery_id
-                    group_cfg["gallery_id"] = gid
-                    group_cfg["gallery_hash"] = gid
-                    group_cfg["pix_gallery_hash"] = gid
-                    if getattr(group_obj, "gallery_name", ""):
-                        group_cfg["selected_gallery_name"] = group_obj.gallery_name
-                    if getattr(group_obj, "gallery_url", ""):
-                        group_cfg["selected_gallery_url"] = group_obj.gallery_url
-                    if getattr(group_obj, "gallery_upload_hash", ""):
-                        group_cfg["gallery_upload_hash"] = group_obj.gallery_upload_hash
-                    logger.info(f"Group '{group_obj.title}' attached to Gallery ID: {gid}")
-                elif not group_cfg.get("gallery_hash"):
-                    manual_hash = (
-                        group_cfg.get("gallery_id", "") or group_cfg.get("pix_gallery_hash", "")
-                    ).strip()
-                    if manual_hash:
-                        group_cfg["gallery_hash"] = manual_hash
-                        logger.info(
-                            f"Group '{group_obj.title}' using manual gallery hash: {manual_hash}"
-                        )
-
-                if service_id == "turboimagehost":
-                    for attr_name, config_key in (
-                        ("turbo_gallery_create", "turbo_gallery_create"),
-                        ("turbo_gallery_name", "turbo_gallery_name"),
-                        ("turbo_upload_id", "turbo_upload_id"),
-                    ):
-                        value = getattr(group_obj, attr_name, None)
-                        if value not in (None, ""):
-                            group_cfg[config_key] = value
-
-                if service_id == "imagebam.com":
-                    gallery_title = getattr(group_obj, "imagebam_gallery_title", None)
-                    if gallery_title not in (None, ""):
-                        group_cfg["imagebam_gallery_title"] = gallery_title
-
-                if service_id == "imx.to":
-                    self._remember_imx_gallery_use(group_obj, group_cfg)
-
-                explicit_covers = self._explicit_cover_files_for_group(group_obj, files)
-                if explicit_covers is None:
-                    cover_cnt = self._cover_count_for_service(group_cfg)
-                    covers = []
-                    standards = []
-                    # Each file's first position in the group, looked up once
-                    # instead of a list.index() scan per file.
-                    positions: Dict[str, int] = {}
-                    for position, group_file in enumerate(group_obj.files):
-                        positions.setdefault(group_file, position)
-
-                    for file_path in files:
-                        idx = positions.get(file_path)
-                        if idx is not None and idx < cover_cnt:
-                            covers.append(file_path)
-                        else:
-                            standards.append(file_path)
-                else:
-                    cover_set = set(explicit_covers)
-                    covers = [file_path for file_path in files if file_path in cover_set]
-                    standards = [file_path for file_path in files if file_path not in cover_set]
-
-                if covers and standards and self._upload_session_creates_gallery(group_cfg):
-                    # Each job opens its own upload session, and each session
-                    # would create its own gallery: send one job, covers first.
-                    logger.info(
-                        f"Group '{group_obj.title}': {group_cfg.get('service')} creates the "
-                        "gallery per upload session, so covers upload with the other files "
-                        "in one job and the larger cover thumbnail size does not apply."
-                    )
-                    self._send_job(covers + standards, group_cfg, creds)
-                    continue
-
-                if covers:
-                    cover_cfg = group_cfg.copy()
-                    self._apply_cover_thumbnail_overrides(cover_cfg)
-                    self._send_job(covers, cover_cfg, creds)
-
-                if standards:
-                    self._send_job(standards, group_cfg, creds)
+                for paths, job_cfg in self._plan_group_jobs(group, pending, group_cfg):
+                    # Stop may arrive while opening the cover job's session.
+                    if self._dispatch_superseded():
+                        return
+                    if self._token_cancelled(stop):
+                        self._finish_files(paths, "Cancelled")
+                    else:
+                        self._send_job(paths, job_cfg, creds)
         finally:
             self._dispatch_token = None
             logger.info("Upload dispatch finished")
+
+    def _dispatch_superseded(self) -> bool:
+        """A cleared batch must not report on paths re-added to its successor."""
+        return self._dispatch_token is not None and self._token_superseded(self._dispatch_token)
+
+    def _prepare_galleries(
+        self,
+        pending_by_group: Dict[Any, List[str]],
+        cfg: Dict[str, Any],
+        creds: Dict[str, str],
+        stop: threading.Event,
+    ) -> Tuple[set[str], Dict[Any, str]]:
+        """Return files the host already uploaded and failures scoped to one group."""
+        completed: set[str] = set()
+        failures: Dict[Any, str] = {}
+        service = cfg["service"]
+        plugin = self.plugin_manager.get_plugin(service)
+        prepare = getattr(plugin, "prepare_group", None)
+        if not callable(prepare):
+            return completed, failures
+
+        for group, files in pending_by_group.items():
+            if self._token_cancelled(stop) or self._dispatch_superseded():
+                break
+            try:
+                context: Dict[str, Any] = {
+                    "pending_files": list(files),
+                    "cover_files": cover_files(group, files, self._cover_count_for_service(cfg)),
+                    "cancel_event": stop,
+                }
+                if service == "imx.to" and cfg.get("auto_gallery") and files:
+                    self.progress_queue.put(
+                        self._status(files[0], "Creating IMX gallery with first image...")
+                    )
+                prepare(group, cfg.copy(), context, creds)
+                if self._dispatch_superseded():
+                    break
+                self._report_prepared_group(group, context, completed)
+            except Exception as exc:
+                reason = redact_secrets(str(exc), collect_secrets(creds))
+                logger.error(f"Failed to prepare group {group.title}: {reason}")
+                failures[group] = reason
+        return completed, failures
+
+    def _report_prepared_group(
+        self, group: Any, context: Dict[str, Any], completed: set[str]
+    ) -> None:
+        """Send gallery changes before the first terminal event can trigger output."""
+        items: List[Tuple[queue.Queue, Any]] = []
+        if isinstance(group, UploadGroup):
+            update = group.gallery_update()
+            if update:
+                event = self._progress("group_prepared", group.group_id, update)
+                items.append((self.progress_queue, event))
+
+        for gallery in context.get("created_galleries", []):
+            items.append((self.progress_queue, self._progress("register_pix_gal", None, gallery)))
+
+        # IMX can create a gallery and upload its seed image in a single request.
+        for path, url, thumb in context.get("completed_uploads", []):
+            gallery_url = getattr(group, "gallery_url", "")
+            if gallery_url:
+                event = self._progress("gallery_url", path, gallery_url)
+                items.append((self.progress_queue, event))
+            result = (path, url, self._canonicalize_imx_thumbnail_url(thumb))
+            items.append((self.result_queue, result))
+            items.append((self.progress_queue, self._status(path, "Done")))
+            completed.add(path)
+        # Capture queues and generations before any bounded put can block.
+        if not self._dispatch_superseded():
+            self._deliver(items)
+
+    def _plan_group_jobs(
+        self, group: Any, files: List[str], cfg: Dict[str, Any]
+    ) -> List[Tuple[List[str], Dict[str, Any]]]:
+        """Split covers from standard files, preserving order within each job."""
+        selected = set(cover_files(group, files, self._cover_count_for_service(cfg)))
+        covers = [path for path in files if path in selected]
+        standard = [path for path in files if path not in selected]
+        if covers and standard and self._upload_session_creates_gallery(cfg):
+            # Splitting would create two galleries, one per session.
+            return [(covers + standard, cfg)]
+
+        jobs = []
+        if covers:
+            jobs.append((covers, self._apply_cover_thumbnail_overrides(cfg.copy())))
+        if standard:
+            jobs.append((standard, cfg))
+        return jobs
 
     def _upload_session_creates_gallery(self, cfg: Dict[str, Any]) -> bool:
         """Whether the host plugin creates a new gallery in every upload session.
@@ -619,20 +570,6 @@ class UploadManager:
         except Exception as exc:
             logger.debug(f"Could not ask {cfg.get('service')} about session galleries: {exc}")
             return False
-
-    @staticmethod
-    def _gallery_is_for_service(group_obj: Any, service_id: str) -> bool:
-        """True unless the batch's gallery was chosen for a different host.
-
-        A gallery picked in Gallery Manager records its host. After the user
-        switches hosts, that host's id must not be sent to the new host.
-        """
-        gallery_service = config.normalize_service_id(
-            str(getattr(group_obj, "gallery_service", "") or "")
-        )
-        if not gallery_service:
-            return True
-        return gallery_service == config.normalize_service_id(str(service_id or ""))
 
     @staticmethod
     def _cover_count_for_service(cfg: Dict[str, Any]) -> int:
@@ -710,21 +647,6 @@ class UploadManager:
         except Exception as exc:
             logger.debug(f"Could not update IMX gallery cache for {gallery_id}: {exc}")
 
-    @staticmethod
-    def _explicit_cover_files_for_group(group_obj: Any, files: List[str]) -> List[str] | None:
-        """Return explicit cover selections for UI groups, or None for legacy count mode."""
-        cover_filepaths = getattr(group_obj, "cover_filepaths", None)
-        if callable(cover_filepaths):
-            cover_set = set(cover_filepaths())
-            return [file_path for file_path in files if file_path in cover_set]
-
-        cover_files = getattr(group_obj, "cover_files", None)
-        if cover_files is not None:
-            cover_set = set(cover_files)
-            return [file_path for file_path in files if file_path in cover_set]
-
-        return None
-
     def _send_job(self, file_list: List[str], cfg: Dict[str, Any], creds: Dict[str, str]) -> None:
         cfg = cfg.copy()
         cfg["service"] = config.normalize_service_id(cfg.get("service", ""))
@@ -779,16 +701,17 @@ class UploadManager:
                             self.active_files.discard(file_path)
                             self.result_queue.put((file_path, "", ""))
                             self.progress_queue.put(
-                                ("status", file_path, "error: sidecar unavailable")
+                                self._status(file_path, "error: sidecar unavailable")
                             )
                     return
 
             except Exception as exc:
-                logger.error(f"Failed to build HTTP request spec for {service_id}: {exc}")
+                reason = redact_secrets(str(exc), collect_secrets(creds))
+                logger.error(f"Failed to build HTTP request spec for {service_id}: {reason}")
                 for file_path in file_list:
                     self.result_queue.put((file_path, "", ""))
                     self.progress_queue.put(
-                        ("status", file_path, "error: plugin configuration failed")
+                        self._status(file_path, "error: plugin configuration failed")
                     )
                 return
 
@@ -798,7 +721,7 @@ class UploadManager:
         )
         for file_path in file_list:
             self.result_queue.put((file_path, "", ""))
-            self.progress_queue.put(("status", file_path, "error: plugin missing http_spec"))
+            self.progress_queue.put(self._status(file_path, "error: plugin missing http_spec"))
 
     # --- Python upload path ------------------------------------------------------------
     #
@@ -828,7 +751,7 @@ class UploadManager:
         items: List[Tuple[queue.Queue, Any]] = []
         for file_path in files:
             items.append((self.result_queue, (file_path, "", "")))
-            items.append((self.progress_queue, ("status", file_path, status_text)))
+            items.append((self.progress_queue, self._status(file_path, status_text)))
         self._deliver(items)
 
     def _current_token(self) -> threading.Event:
@@ -892,8 +815,9 @@ class UploadManager:
         except TransportSessionError as exc:
             if stop_if_cancelled():
                 return
-            logger.error(f"{service_id}: {exc}")
-            self._finish_files(file_list, f"error: {exc}")
+            reason = redact_secrets(str(exc), secrets)
+            logger.error(f"{service_id}: {reason}")
+            self._finish_files(file_list, f"error: {reason}")
             return
         if stop_if_cancelled(session):
             return
@@ -915,9 +839,9 @@ class UploadManager:
         except Exception as exc:
             if stop_if_cancelled(session):
                 return
-            logger.error(f"{service_id}: upload session setup failed: {exc}")
+            reason = redact_secrets(f"upload session setup failed: {exc}", collect_secrets(creds))
+            logger.error(f"{service_id}: {reason}")
             self._close_session(session)
-            reason = redact_secrets(f"upload session setup failed: {exc}", secrets)
             self._finish_files(file_list, f"error: {reason}")
             return
         if stop_if_cancelled(session):
@@ -930,8 +854,9 @@ class UploadManager:
                 request = plugin.build_raw_upload_request(file_path, cfg, session_values, creds)
                 requests[file_path] = self._raw_request_payload(request)
             except Exception as exc:
-                logger.error(f"{service_id}: could not build the upload of {file_path}: {exc}")
-                self._finish_files([file_path], f"error: {redact_secrets(str(exc), secrets)}")
+                reason = redact_secrets(str(exc), collect_secrets(creds, session_values))
+                logger.error(f"{service_id}: could not build the upload of {file_path}: {reason}")
+                self._finish_files([file_path], f"error: {reason}")
         files = [file_path for file_path in file_list if file_path in requests]
         if not files:
             self._close_session(session)
@@ -941,7 +866,8 @@ class UploadManager:
             job_options = getattr(plugin, "upload_job_options", None)
             options = dict((job_options(cfg) if callable(job_options) else {}) or {})
         except Exception as exc:
-            logger.debug(f"{service_id}: upload_job_options failed: {exc}")
+            reason = redact_secrets(str(exc), collect_secrets(creds, session_values))
+            logger.debug(f"{service_id}: upload_job_options failed: {reason}")
             options = {}
         job = _SessionJob(
             plugin=plugin,
@@ -1080,8 +1006,8 @@ class UploadManager:
             self._session_jobs.pop(job_id, None)
             job.sidecar_jobs.discard(job_id)
             self._mark_session_dead(job, status_text)
-            for fp in files:
-                self.active_files.discard(fp)
+            if owned:
+                self.active_files.difference_update(files)
         if owned:
             self._finish_files(files, status_text)
         self._advance_session_job(job)
@@ -1150,7 +1076,8 @@ class UploadManager:
                         f"{type(result).__name__}, not an UploadResult"
                     )
             except Exception as exc:
-                logger.exception(f"{job.service}: parsing the upload of {file_path} failed")
+                # _report_parsed logs the redacted reason. Logging a traceback
+                # here would include the raw exception, even with diagnose=False.
                 result = UploadResult.failed(f"could not read the host's answer: {exc}")
             self._report_parsed_or_fail(job, file_path, result)
         finally:
@@ -1172,12 +1099,11 @@ class UploadManager:
             self._report_parsed(job, file_path, result)
             return
         except Exception as exc:
-            logger.exception(f"{job.service}: reporting the upload of {file_path} failed")
             reason = f"could not read the host's answer: {exc}"
         try:
             self._report_parsed(job, file_path, UploadResult.failed(reason))
         except Exception:
-            logger.exception(f"{job.service}: could not report the failure of {file_path}")
+            logger.error(f"{job.service}: could not report the failure of {file_path}")
             if not self._token_superseded(job.cancel):
                 self._finish_files([file_path], "error: could not read the host's answer")
 
@@ -1189,18 +1115,19 @@ class UploadManager:
         if result.ok:
             gallery_url = result.gallery_url.strip()
             if gallery_url:
-                items.append((self.progress_queue, ("gallery_url", file_path, gallery_url)))
+                event = self._progress("gallery_url", file_path, gallery_url)
+                items.append((self.progress_queue, event))
             thumb = self._canonicalize_imx_thumbnail_url(result.thumb)
             items.append((self.result_queue, (file_path, result.url, thumb)))
-            items.append((self.progress_queue, ("status", file_path, "Done")))
+            items.append((self.progress_queue, self._status(file_path, "Done")))
         elif self._token_cancelled(job.cancel):
             items.append((self.result_queue, (file_path, "", "")))
-            items.append((self.progress_queue, ("status", file_path, "Cancelled")))
+            items.append((self.progress_queue, self._status(file_path, "Cancelled")))
         else:
             reason = redact_secrets(result.failure_reason, job.state.secrets)
             logger.warning(f"{job.service}: {os.path.basename(file_path)} failed: {reason}")
             items.append((self.result_queue, (file_path, "", "")))
-            items.append((self.progress_queue, ("status", file_path, f"error: {reason}")))
+            items.append((self.progress_queue, self._status(file_path, f"error: {reason}")))
         self._deliver(items)
 
     @staticmethod
@@ -1312,7 +1239,7 @@ class UploadManager:
                 continue
             self.active_files.discard(file_path)
             self.result_queue.put((file_path, "", ""))
-            self.progress_queue.put(("status", file_path, f"error: {reason}"))
+            self.progress_queue.put(self._status(file_path, f"error: {reason}"))
 
     def _handle_process_crash(self, data: Dict[str, Any]) -> None:
         """End the jobs that died with a sidecar process.
@@ -1392,6 +1319,20 @@ class UploadManager:
                     session_job.state.record_uploaded(fp)
                 session_job.state.settle(fp)
 
+        # Go sends a generic Failed status followed by the actual error. A UI
+        # can drain between those frames and permanently save a generic report.
+        # Keep the file active until the redacted error below, or until _end_job
+        # settles it on batch completion, process loss or local cancellation.
+        # Non-UI consumers still receive both frames.
+        if (
+            evt == "status"
+            and data.get("status") == "Failed"
+            and self._ui_generation is not None
+            and job_id
+            and fp in self.active_files
+        ):
+            return
+
         if evt in ("result", "error") and fp:
             self.active_files.discard(fp)
         if evt == "result" and fp:
@@ -1401,10 +1342,10 @@ class UploadManager:
             self._awaiting_done.discard(fp)
 
         if evt == "status":
-            self.progress_queue.put(("status", fp, data.get("status")))
+            self.progress_queue.put(self._status(fp, data.get("status")))
 
         elif evt == "progress":
-            self.progress_queue.put(("prog", fp, data.get("data", data)))
+            self.progress_queue.put(self._progress("prog", fp, data.get("data", data)))
 
         elif evt == "result":
             url = data.get("url") or ""
@@ -1412,7 +1353,7 @@ class UploadManager:
             metadata = data.get("data") if isinstance(data.get("data"), dict) else {}
             gallery_url = str(metadata.get("gallery_url") or "").strip()
             if gallery_url and fp:
-                self.progress_queue.put(("gallery_url", fp, gallery_url))
+                self.progress_queue.put(self._progress("gallery_url", fp, gallery_url))
             thumb = self._canonicalize_imx_thumbnail_url(thumb)
             self.result_queue.put((fp, url, thumb))
 
@@ -1439,7 +1380,7 @@ class UploadManager:
                 msg = redact_secrets(str(msg or ""), session_job.state.secrets)
             logger.error(f"SIDECAR ERROR: {msg}")
             if fp:
-                self.progress_queue.put(("status", fp, f"error: {msg}"))
+                self.progress_queue.put(self._status(fp, f"error: {msg}"))
             elif job_id and session_job is not None:
                 # The sidecar rejected the whole raw job (an invalid job or a
                 # recovered panic) and sends no batch_complete after it.

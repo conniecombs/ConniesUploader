@@ -17,14 +17,13 @@ import unittest
 import sys
 import os
 import tempfile
-from typing import Dict, Any
-from unittest.mock import Mock, MagicMock, patch
+from unittest.mock import Mock, patch
 
 # Add parent directory to path for imports
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from modules.plugins import helpers
-from modules.plugins.base import ImageHostPlugin
+from modules.plugins import helpers  # noqa: E402
+from modules.plugins.base import ImageHostPlugin  # noqa: E402
 
 
 class TestHelperFunctions(unittest.TestCase):
@@ -257,178 +256,6 @@ class TestPluginSchemas(unittest.TestCase):
             )
             for phrase in forbidden_text:
                 self.assertNotIn(phrase, field_text, plugin.name)
-
-    def test_inline_group_label_without_key_renders(self):
-        """Test that keyless inline labels do not break schema rendering."""
-        from modules.plugins import schema_renderer
-
-        class FakeWidget:
-            def __init__(self, *args, **kwargs):
-                pass
-
-            def pack(self, *args, **kwargs):
-                pass
-
-        class FakeStringVar:
-            def __init__(self, value=""):
-                self.value = value
-
-            def get(self):
-                return self.value
-
-        schema = [
-            {
-                "type": "inline_group",
-                "fields": [
-                    {"type": "label", "text": "Cover Images:", "width": 100},
-                    {
-                        "type": "dropdown",
-                        "key": "cover_count",
-                        "values": ["0", "1", "2"],
-                        "default": "0",
-                        "width": 80,
-                    },
-                ],
-            }
-        ]
-
-        with (
-            patch.object(schema_renderer.ctk, "CTkFrame", FakeWidget),
-            patch.object(schema_renderer.ctk, "CTkLabel", FakeWidget),
-            patch.object(schema_renderer.ctk, "StringVar", FakeStringVar),
-            patch.object(schema_renderer, "MouseWheelComboBox", FakeWidget),
-        ):
-            ui_vars = schema_renderer.SchemaRenderer().render(None, schema, {})
-
-        self.assertEqual(set(ui_vars), {"cover_count"})
-        self.assertEqual(ui_vars["cover_count"].get(), "0")
-
-    def test_dropdown_value_labels_render_readable_text_but_extract_codes(self):
-        """Test that dropdowns can show user-friendly labels while storing service codes."""
-        from modules.plugins import schema_renderer
-
-        class FakeWidget:
-            def __init__(self, *args, **kwargs):
-                pass
-
-            def pack(self, *args, **kwargs):
-                pass
-
-        class FakeStringVar:
-            def __init__(self, value=""):
-                self.value = value
-
-            def get(self):
-                return self.value
-
-            def set(self, value):
-                self.value = value
-
-        schema = [
-            {
-                "type": "dropdown",
-                "key": "thumbnail_size",
-                "label": "Thumbnail Size",
-                "values": ["m", "l"],
-                "value_labels": {
-                    "m": "Medium (320 px)",
-                    "l": "Large (640 px)",
-                },
-                "default": "m",
-            }
-        ]
-
-        renderer = schema_renderer.SchemaRenderer()
-        with (
-            patch.object(schema_renderer.ctk, "CTkLabel", FakeWidget),
-            patch.object(schema_renderer.ctk, "StringVar", FakeStringVar),
-            patch.object(schema_renderer, "MouseWheelComboBox", FakeWidget),
-        ):
-            ui_vars = renderer.render(None, schema, {"thumbnail_size": "m"})
-
-        self.assertEqual(ui_vars["thumbnail_size"].get(), "Medium (320 px)")
-        ui_vars["thumbnail_size"].set("Large (640 px)")
-
-        config, errors = renderer.extract_config(ui_vars, schema)
-
-        self.assertEqual(errors, [])
-        self.assertEqual(config["thumbnail_size"], "l")
-
-    def test_advanced_schema_fields_render_collapsed_but_remain_configurable(self):
-        """Test that advanced fields are hidden from the default path but still readable."""
-        from modules.plugins import schema_renderer
-
-        class FakeWidget:
-            created_texts = []
-
-            def __init__(self, *args, **kwargs):
-                text = kwargs.get("text")
-                if text:
-                    self.created_texts.append(text)
-
-            def pack(self, *args, **kwargs):
-                pass
-
-            def pack_forget(self):
-                pass
-
-            def configure(self, **kwargs):
-                text = kwargs.get("text")
-                if text:
-                    self.created_texts.append(text)
-
-        class FakeVar:
-            def __init__(self, value=""):
-                self.value = value
-
-            def get(self):
-                return self.value
-
-        schema = [
-            {
-                "type": "dropdown",
-                "key": "thumbnail_size",
-                "label": "Thumbnail Size",
-                "values": ["180"],
-                "default": "180",
-            },
-            {
-                "type": "checkbox",
-                "key": "save_links",
-                "label": "Save Links.txt",
-                "default": False,
-                "advanced": True,
-            },
-            {"type": "separator", "advanced": True},
-            {
-                "type": "text",
-                "key": "gallery_id",
-                "label": "Gallery ID",
-                "default": "",
-                "advanced": True,
-            },
-        ]
-
-        with (
-            patch.object(schema_renderer.ctk, "CTkFrame", FakeWidget),
-            patch.object(schema_renderer.ctk, "CTkLabel", FakeWidget),
-            patch.object(schema_renderer.ctk, "CTkButton", FakeWidget),
-            patch.object(schema_renderer.ctk, "CTkCheckBox", FakeWidget),
-            patch.object(schema_renderer.ctk, "CTkEntry", FakeWidget),
-            patch.object(schema_renderer.ctk, "StringVar", FakeVar),
-            patch.object(schema_renderer.ctk, "BooleanVar", FakeVar),
-            patch.object(schema_renderer, "MouseWheelComboBox", FakeWidget),
-        ):
-            ui_vars = schema_renderer.SchemaRenderer().render(
-                None,
-                schema,
-                {"save_links": True, "gallery_id": "abc123"},
-            )
-
-        self.assertEqual(set(ui_vars), {"thumbnail_size", "save_links", "gallery_id"})
-        self.assertTrue(ui_vars["save_links"].get())
-        self.assertEqual(ui_vars["gallery_id"].get(), "abc123")
-        self.assertIn("Advanced Host Settings +", FakeWidget.created_texts)
 
 
 class TestPixhostGalleryIntegration(unittest.TestCase):
@@ -871,86 +698,6 @@ class TestImgurHttpSpec(unittest.TestCase):
 class TestViprPlugin(unittest.TestCase):
     """Test Vipr-specific plugin behavior."""
 
-    def test_gallery_refresh_uses_centralized_credentials(self):
-        from modules.plugins import vipr
-
-        class ImmediateThread:
-            def __init__(self, target, daemon=False):
-                self.target = target
-                self.daemon = daemon
-
-            def start(self):
-                self.target()
-
-        plugin = vipr.ViprPlugin()
-        plugin.cb_gallery = Mock()
-        plugin.cb_gallery.get.return_value = "None"
-        parent = Mock()
-        parent.after.side_effect = lambda _delay, callback: callback()
-
-        with (
-            patch.object(vipr.CredentialsManager, "load_all_credentials") as load_credentials,
-            patch.object(vipr.api, "get_vipr_metadata") as get_metadata,
-            patch.object(vipr.threading, "Thread", ImmediateThread),
-        ):
-            load_credentials.return_value = {
-                "vipr_user": " johngrimm ",
-                "vipr_pass": " secret ",
-            }
-            get_metadata.return_value = {
-                "galleries": [
-                    {
-                        "name": "First Gallery",
-                        "id": "123",
-                        "url": "https://vipr.im/p/user/123/First%20Gallery",
-                    }
-                ]
-            }
-
-            plugin._refresh_galleries(parent)
-
-        get_metadata.assert_called_once_with({"vipr_user": "johngrimm", "vipr_pass": "secret"})
-        plugin.cb_gallery.configure.assert_called_once_with(values=["None", "First Gallery"])
-        self.assertEqual(plugin.vipr_galleries_map, {"First Gallery": "123"})
-        self.assertEqual(
-            plugin.vipr_gallery_urls_map,
-            {"First Gallery": "https://vipr.im/p/user/123/First%20Gallery"},
-        )
-
-    def test_gallery_refresh_treats_null_gallery_response_as_empty(self):
-        from modules.plugins import vipr
-
-        class ImmediateThread:
-            def __init__(self, target, daemon=False):
-                self.target = target
-                self.daemon = daemon
-
-            def start(self):
-                self.target()
-
-        plugin = vipr.ViprPlugin()
-        plugin.cb_gallery = Mock()
-        plugin.cb_gallery.get.return_value = "Old Gallery"
-        parent = Mock()
-        parent.after.side_effect = lambda _delay, callback: callback()
-
-        with (
-            patch.object(vipr.CredentialsManager, "load_all_credentials") as load_credentials,
-            patch.object(vipr.api, "get_vipr_metadata") as get_metadata,
-            patch.object(vipr.threading, "Thread", ImmediateThread),
-        ):
-            load_credentials.return_value = {
-                "vipr_user": "johngrimm",
-                "vipr_pass": "secret",
-            }
-            get_metadata.return_value = {"galleries": None}
-
-            plugin._refresh_galleries(parent)
-
-        plugin.cb_gallery.configure.assert_called_once_with(values=["None"])
-        plugin.cb_gallery.set.assert_called_once_with("None")
-        self.assertEqual(plugin.vipr_galleries_map, {})
-
     def test_prepare_group_creates_vipr_gallery_for_auto_gallery(self):
         from modules.plugins import vipr
 
@@ -990,8 +737,7 @@ class TestViprPlugin(unittest.TestCase):
         request = plugin.build_http_request(
             "/tmp/image.jpg",
             {
-                # The dropdown's id is unknown until a refresh; the Gallery
-                # Manager pick fills it in. A known dropdown id would win.
+                # An older profile can store just the Gallery Manager selection.
                 "vipr_gal_id": "0",
                 "selected_gallery_id": "104999",
                 "thumbnail_size": "250x250",

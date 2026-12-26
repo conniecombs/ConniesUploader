@@ -19,8 +19,6 @@ import pytest
 
 from modules import upload_manager
 from modules.sidecar import SidecarBridge
-from modules.ui.main_window import UploaderApp
-from tests.test_main_window_contract import FakeGroup
 from tests.test_python_upload_path import (
     CFG,
     CREDS,
@@ -29,7 +27,6 @@ from tests.test_python_upload_path import (
     file_statuses,
     raw_result,
 )
-from tests.test_upload_session import _row, _ui_app
 
 
 class Group:
@@ -173,11 +170,71 @@ def test_stop_alone_still_ends_the_batchs_files(env):
     assert wait_until(lambda: statuses(progress, "/s/2.jpg") == ["Cancelled"])
 
 
+def test_delayed_local_stop_cannot_cancel_the_next_batch(env, monkeypatch):
+    um, bridge, progress, results, cancel, _plugin = env
+    old = Group("Old", ["old.jpg", "again.jpg"])
+    um.start_batch({old: old.files}, CFG, CREDS)
+    um.dispatch_thread.join(3)
+    assert um.active_files == set(old.files)
+
+    # Keep the unreachable-sidecar fallback from running until the next
+    # dispatch has registered its jobs. No dependence on thread scheduling.
+    deferred = []
+    with monkeypatch.context() as delayed:
+        delayed.setattr(threading.Thread, "start", lambda worker: deferred.append(worker))
+        bridge.available = False
+        cancel.set()
+        um.cancel_batch()
+    [worker] = deferred
+    bridge.available = True
+    bridge.generation += 1
+    cancel.clear()
+    new = Group("New", ["again.jpg", "new.jpg"])
+    batch_id = um.start_batch({new: new.files}, CFG, CREDS)
+    um.dispatch_thread.join(3)
+    job = bridge.jobs()[-1]
+    assert job["batch_id"] == batch_id
+    worker.run()
+
+    assert um.active_files == set(new.files)
+    assert job["id"] in um._job_files
+    assert not um._session_jobs[job["id"]].dead
+    assert progress.empty() and results.empty()
+    for fp in new.files:
+        um._handle_event(raw_result(job["id"], fp))
+    assert wait_until(lambda: all(statuses(progress, fp) == ["Done"] for fp in new.files))
+
+
+def test_cancel_already_waiting_to_deliver_keeps_its_original_generation(env, monkeypatch):
+    um, bridge, progress, results, cancel, _plugin = env
+    group = Group("Set", ["again.jpg"])
+    um.start_batch({group: group.files}, CFG, CREDS, result_queue=results, ui_generation=1)
+    um.dispatch_thread.join(3)
+    assert um.active_files == {"again.jpg"}
+    pending = []
+    deliver = um._deliver
+    monkeypatch.setattr(um, "_deliver", pending.extend)
+    bridge.available = False
+    cancel.set()
+    um.cancel_batch()
+    assert wait_until(lambda: len(pending) == 2)
+
+    bridge.available = True
+    cancel.clear()
+    new_results = queue.Queue()
+    um.start_batch({group: group.files}, CFG, CREDS, result_queue=new_results, ui_generation=2)
+    um.dispatch_thread.join(3)
+    deliver(pending)
+    assert progress.get_nowait() == ("status", "again.jpg", "Cancelled", 1)
+    assert new_results.empty()
+    assert um.active_files == {"again.jpg"}
+
+
 def test_parsed_results_give_up_on_a_result_queue_a_new_upload_replaced(env):
     um, bridge, _progress, _results, _cancel, _plugin = env
     full = queue.Queue(maxsize=1)
     full.put(("other.jpg", "", ""))
-    um.result_queue = full  # the Tk thread stopped reading it
+    um.result_queue = full  # the UI thread stopped reading it
     um._send_job(["/s/a.jpg"], CFG, CREDS)
     [job] = bridge.jobs()
     session_job = um._session_jobs[job["id"]]
@@ -225,67 +282,3 @@ def test_the_bridge_may_drop_uploaded_but_never_the_raw_result():
     start = time.monotonic()
     bridge._dispatch_event({"type": "status", "file": "/a.jpg", "status": "Uploaded"})
     assert time.monotonic() - start < 0.5, "a full listener held up the stdout reader for Uploaded"
-
-
-@pytest.mark.parametrize(
-    ("state", "label", "counted"),
-    [("uploading", "Processing", False), ("queued", "Processing", False)],
-)
-def test_uploaded_shows_processing_on_a_running_row_without_ending_it(
-    tmp_path, state, label, counted
-):
-    app = _ui_app(tmp_path)
-    app.progress_queue, app.result_queue = queue.Queue(), queue.Queue()
-    group = FakeGroup("Set", ["/s/a.jpg"])
-    app.groups = [group]
-    app.file_widgets = {"/s/a.jpg": _row(group, state=state)}
-    app.upload_count = 0
-    app.progress_queue.put(("status", "/s/a.jpg", "Uploaded"))
-
-    UploaderApp._process_progress_queue(app)
-
-    row = app.file_widgets["/s/a.jpg"]
-    assert row["state"] == state
-    assert row["status"].text == label
-    assert app.upload_count == 0
-
-
-@pytest.mark.parametrize("state", ["success", "failed", "pending"])
-def test_a_late_uploaded_leaves_a_finished_or_re_added_row_alone(tmp_path, state):
-    app = _ui_app(tmp_path)
-    app.progress_queue, app.result_queue = queue.Queue(), queue.Queue()
-    group = FakeGroup("Set", ["/s/a.jpg"])
-    app.groups = [group]
-    row = _row(group, state=state)
-    row["status"].configure(text="Before")
-    app.file_widgets = {"/s/a.jpg": row}
-    app.upload_count = 0
-    app.progress_queue.put(("status", "/s/a.jpg", "Uploaded"))
-
-    UploaderApp._process_progress_queue(app)
-
-    assert row["state"] == state
-    assert row["status"].text == "Before"
-    assert app.upload_count == 0
-
-
-def test_uploaded_then_done_completes_the_row_once(tmp_path):
-    app = _ui_app(tmp_path)
-    app.progress_queue, app.result_queue = queue.Queue(), queue.Queue()
-    group = FakeGroup("Set", ["/s/a.jpg"])
-    app.groups = [group]
-    app.file_widgets = {"/s/a.jpg": _row(group, state="uploading")}
-    app.upload_count = 0
-    app.upload_total = 1
-    app._update_group_progress = lambda fp: None
-    app.progress_queue.put(("status", "/s/a.jpg", "Uploaded"))
-    app.result_queue.put(("/s/a.jpg", "https://h/v", "https://h/t"))
-    app.progress_queue.put(("status", "/s/a.jpg", "Done"))
-    app.progress_queue.put(("status", "/s/a.jpg", "Uploaded"))  # arrived late
-
-    UploaderApp._process_progress_queue(app)
-
-    row = app.file_widgets["/s/a.jpg"]
-    assert row["state"] == "success"
-    assert row["status"].text == "Uploaded"
-    assert app.upload_count == 1

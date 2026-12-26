@@ -11,8 +11,6 @@ import pytest
 from modules import config
 from modules.exceptions import InvalidConfigException
 from modules.settings_manager import SettingsManager
-from modules.ui.Main_Window import settings as settings_mixin_module
-from tests.app_factory import make_app
 
 _BASE = {"service": "pixhost.cc", "pix_thumb": "350", "auto_copy": True}
 
@@ -141,44 +139,6 @@ def test_settings_saved_with_a_utf8_bom_load_instead_of_being_reset(manager):
     assert loaded["auto_copy"] is True
     with open(manager.filepath, encoding="utf-8-sig") as handle:
         assert json.load(handle) == _BASE
-
-
-@pytest.mark.unit
-def test_startup_shows_notice_when_settings_were_reset(monkeypatch, tmp_path):
-    app = make_app()
-    activity = []
-    warnings = []
-    app.add_activity = lambda message, level="info": activity.append((message, level))
-    monkeypatch.setattr(
-        settings_mixin_module.messagebox,
-        "showwarning",
-        lambda title, message, **kwargs: warnings.append((title, message)),
-        raising=False,
-    )
-    backup = str(tmp_path / "user_settings.json.broken-1.bak")
-    app.settings_mgr = type(
-        "Manager",
-        (),
-        {"get_recovery_issue": lambda self: {"backup_path": backup, "error": "bad json"}},
-    )()
-
-    app._show_settings_recovery_notice()
-
-    assert activity and activity[0][1] == "warning"
-    assert len(warnings) == 1
-    assert backup in warnings[0][1]
-
-
-@pytest.mark.unit
-def test_startup_notice_is_silent_when_settings_loaded_fine():
-    app = make_app()
-    activity = []
-    app.add_activity = lambda message, level="info": activity.append(message)
-    app.settings_mgr = type("Manager", (), {"get_recovery_issue": lambda self: None})()
-
-    app._show_settings_recovery_notice()
-
-    assert activity == []
 
 
 # --- E5: save validates first and writes atomically -------------------------
