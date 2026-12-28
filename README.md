@@ -3,7 +3,7 @@
 # Connie's Uploader
 
 ![Current app build badge showing v4.0.0](https://img.shields.io/badge/app-v4.0.0-5840d5.svg)
-![Latest tagged release badge showing v3.2.0](https://img.shields.io/badge/latest%20release-v3.2.0-blue.svg)
+[![Latest release](https://img.shields.io/github/v/release/conniecombs/ConniesUploader?label=latest%20release)](https://github.com/conniecombs/ConniesUploader/releases/latest)
 ![MIT License badge](https://img.shields.io/badge/license-MIT-green.svg)
 ![Supported platforms: Windows, Linux, and macOS](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS-lightgrey.svg)
 ![Continuous integration workflow status: passing](https://github.com/conniecombs/ConniesUploader/actions/workflows/ci.yml/badge.svg?branch=main)
