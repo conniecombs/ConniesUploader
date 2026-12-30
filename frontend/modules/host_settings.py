@@ -20,7 +20,9 @@ SERVICE_ALIASES = {
         "save_links": "pix_links",
         "gallery_hash": "pix_gallery_hash",
     },
-    "turboimagehost": {
+    # Keep decoding pre-retirement profiles even after the upload plugin is gone.
+    config.TURBO_SERVICE_ID: {
+        "content_type": "turbo_content",
         "thumbnail_size": "turbo_thumb",
         "cover_count": "turbo_cover_count",
         "save_links": "turbo_links",
@@ -47,6 +49,46 @@ SERVICE_ALIASES = {
         "title": "imgur_title",
     },
 }
+
+
+def restore_host_aliases(data):
+    """Scope legacy plain fields to their original owner before applying defaults."""
+    service = config.normalize_service_id(data.get("service", ""))
+    for key, alias in SERVICE_ALIASES.get(service, {}).items():
+        if key in data:
+            data.setdefault(alias, data[key])
+    # Some old profiles store the last pick only in unscoped fields. Retain
+    # it before switching hosts clears those fields for the next upload.
+    if service == config.TURBO_SERVICE_ID:
+        picks = data.get("selected_gallery_by_service", {})
+        fields = {
+            key: data["selected_gallery_" + key]
+            for key in ("id", "name", "url", "upload_hash")
+            if "selected_gallery_" + key in data
+        }
+        if (
+            fields
+            and isinstance(picks, dict)
+            and not any(config.normalize_service_id(host) == service for host in picks)
+        ):
+            fields.setdefault("id", data.get("turbo_gallery_id", ""))
+            data["selected_gallery_by_service"] = {**picks, service: {"service": service, **fields}}
+
+
+def upload_settings(settings):
+    """Exclude retired profile data even when a caller passes saved preferences directly."""
+    cfg = {key: value for key, value in settings.items() if not key.startswith("turbo_")}
+    cfg.pop("qt_anonymous_hosts", None)
+    selections = cfg.get("selected_gallery_by_service")
+    if isinstance(selections, dict):
+        cfg["selected_gallery_by_service"] = {
+            host: record
+            for host, record in selections.items()
+            if config.normalize_service_id(host) != config.TURBO_SERVICE_ID
+            and isinstance(record, dict)
+            and config.normalize_service_id(record.get("service")) != config.TURBO_SERVICE_ID
+        }
+    return cfg
 
 
 def settings_for_service(settings, service_id):

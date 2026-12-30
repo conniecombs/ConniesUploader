@@ -66,25 +66,104 @@ def test_load_repairs_only_the_bad_key(manager, key, bad, expected):
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize(("saved", "expected"), [("180", "200"), ("120", "150"), ("700", "600")])
-def test_load_moves_a_turbo_size_turbo_does_not_offer_to_the_nearest_one(manager, saved, expected):
-    # Before v3.2.0 the Turbo default was 180, which Turbo does not offer:
-    # uploads send the nearest offered size, so #thumb_size# must say the same.
-    _write(manager, {"service": "turboimagehost", "turbo_thumb": saved})
-
+@pytest.mark.parametrize("service", ["TurboImageHost", "pixhost.cc"])
+def test_retired_settings_are_passive_and_backed_up_once(manager, service, tmp_path):
+    original = {
+        "service": service,
+        "turbo_thumb": "180",
+        "turbo_cover_count": 11,
+        "turbo_threads": 42,
+        "gallery_id": "legacy",
+        "turbo_gallery_id": "explicit",
+        "save_links": True,
+        "selected_gallery_by_service": {"turboimagehost": {"id": "old", "url": "old-url"}},
+        "qt_anonymous_hosts": ["turboimagehost"],
+        "unknown": {"keep": True},
+    }
+    _write(manager, original)
     loaded = manager.load()
+    assert _read(manager) == original
+    assert loaded["turbo_gallery_id"] == "explicit"
+    assert loaded["turbo_thumb"] == "180" and loaded["turbo_threads"] == 42
+    assert loaded["turbo_cover_count"] == 11
+    if service == "TurboImageHost":
+        assert loaded["service"] == "turboimagehost" and loaded["turbo_links"] is True
+    else:
+        assert loaded["pix_links"] is True and "turbo_links" not in loaded
+    manager.save(loaded)
+    manager.save(manager.load())
+    (backup,) = tmp_path.glob("*.before-turbo-*.bak")
+    assert json.loads(backup.read_text(encoding="utf-8")) == original
+    assert _read(manager) == loaded
 
-    assert loaded["turbo_thumb"] == expected
-    assert any(note.startswith("turbo_thumb:") for note in manager.repairs)
-    assert manager.get_recovery_issue() is None
+
+def test_legacy_flat_turbo_gallery_survives_host_change(manager):
+    _write(
+        manager,
+        {
+            "service": "turboimagehost",
+            "gallery_id": "007",
+            "selected_gallery_name": "Vacation",
+            "selected_gallery_url": "archive",
+        },
+    )
+    loaded = manager.load()
+    loaded.update(service="pixhost.cc", gallery_id="new")
+    loaded.pop("selected_gallery_name")
+    loaded.pop("selected_gallery_url")
+    manager.save(loaded)
+    assert manager.load()["selected_gallery_by_service"]["turboimagehost"] == {
+        "id": "007",
+        "name": "Vacation",
+        "url": "archive",
+        "service": "turboimagehost",
+    }
 
 
-@pytest.mark.unit
-def test_load_keeps_a_turbo_size_turbo_offers(manager):
-    _write(manager, {"service": "turboimagehost", "turbo_thumb": "350"})
+def test_turbo_backup_failure_preserves_original_and_retry_works(manager, tmp_path, monkeypatch):
+    original = {"service": "turboimagehost", "gallery_id": "007", "thumbnail_size": "180"}
+    _write(manager, original)
+    loaded = manager.load()
+    assert loaded["turbo_gallery_id"] == "007" and loaded["turbo_thumb"] == "180"
+    with monkeypatch.context() as patch:
 
-    assert manager.load()["turbo_thumb"] == "350"
-    assert manager.repairs == []
+        def deny_write(fd):
+            raise PermissionError("Read only")
+
+        patch.setattr(os, "fsync", deny_write)
+        with pytest.raises(InvalidConfigException):
+            manager.save(loaded)
+    assert _read(manager) == original and not list(tmp_path.glob("*.bak"))
+    with monkeypatch.context() as patch:
+
+        def interrupt(source, target):
+            raise OSError("Interrupted")
+
+        patch.setattr(os, "replace", interrupt)
+        with pytest.raises(InvalidConfigException):
+            manager.save(loaded)
+    assert _read(manager) == original
+    manager.save(loaded)
+    assert len(list(tmp_path.glob("*.bak"))) == 1
+    assert _read(manager)["turbo_gallery_id"] == "007"
+
+
+def test_legacy_credentials_are_excluded_from_settings_and_backup(manager, tmp_path):
+    _write(
+        manager,
+        {
+            "service": "turboimagehost",
+            "turbo_pass": "SECRET",
+            "turbo_user": "SECRET",
+            "imx_api": "SECRET",
+            "api_key": "SECRET",
+        },
+    )
+    loaded = manager.load()
+    assert "SECRET" not in json.dumps(loaded)
+    assert all("SECRET" not in p.read_text(encoding="utf-8") for p in tmp_path.iterdir())
+    manager.save({**loaded, "turbo_pass": "SECRET"})
+    assert "SECRET" not in json.dumps(_read(manager))
 
 
 @pytest.mark.unit

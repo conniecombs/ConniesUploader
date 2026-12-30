@@ -311,3 +311,16 @@ def test_scheduled_account_locked_while_scheduler_enabled(window, forum, monkeyp
     window.tools.viper()
     window.tools.run_action.trigger()
     assert not window.tools.scheduler and seen == [True]
+
+
+def test_rendered_turbo_link_is_saved_without_automatic_post(window, tmp_path, forum, qtbot):
+    group = target(window, tmp_path, "Older")
+    link = "[img]https://s1.turboimg.net/thumbnail.png[/img]"
+    window.templates.templates[group.selected_template] += "\n" + link
+    window.start()
+    window.uploads.manager.finish(group.files[0])
+    qtbot.waitUntil(lambda: not window.uploads.busy)
+    forum.post_reply.assert_not_called()
+    assert "Review TurboImageHost" in window.activity.toPlainText()
+    assert link in window.uploads.texts[0]
+    assert window.uploads.files

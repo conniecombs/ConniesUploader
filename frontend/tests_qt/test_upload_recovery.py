@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: MIT
-"""Interrupt real sidecar uploads and retry against the six local test hosts."""
+"""Interrupt real sidecar uploads and retry against the five local test hosts."""
 
 from pathlib import Path
 

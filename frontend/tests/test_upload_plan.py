@@ -141,7 +141,7 @@ def test_pixhost_upload_hash_stays_with_its_gallery():
     group.gallery_id = "pix-gallery"
     group.gallery_service = "pixhost.cc"
 
-    cfg = gallery_config(group, {"service": "turboimagehost", "gallery_id": "manual"})
+    cfg = gallery_config(group, {"service": "imagebam.com", "gallery_id": "manual"})
     assert cfg["gallery_hash"] == "manual"
     assert "gallery_upload_hash" not in cfg
 

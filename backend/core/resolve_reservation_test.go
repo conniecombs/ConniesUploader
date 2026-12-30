@@ -8,17 +8,17 @@ import (
 	"testing"
 )
 
-// The host turns spaces into underscores (as turboLikeHost does). "Scan 1.jpg"
+// The host turns spaces into underscores (as sharedPageHost does). "Scan 1.jpg"
 // uploads first and is listed as "Scan_1.jpg": an EXACT match for the job's
 // other file "Scan_1.jpg" and only a SIMILAR match for itself. A file that has
 // not uploaded yet cannot be listed, so it must not hold that entry back; the
 // first file takes its own entry and the second file later takes its own.
 func TestNameMatchHoldsEntriesOnlyForFinishedUploads(t *testing.T) {
-	host := newTurboLikeHost(t)
+	host := newSharedPageHost(t)
 	defer host.server.Close()
 
 	files := writeDistinctFiles(t, []string{"Scan 1.jpg", "x/Scan_1.jpg"})
-	job := turboLikeJob(host.server.URL, files)
+	job := sharedPageJob(host.server.URL, files)
 	for _, fp := range files {
 		result, err := ExecuteHttpUploadWithData(context.Background(), host.server.Client(), fp, job)
 		if err != nil {
@@ -34,11 +34,11 @@ func TestNameMatchHoldsEntriesOnlyForFinishedUploads(t *testing.T) {
 // A file whose upload failed is never listed and never claims, so it holds
 // nothing back either.
 func TestNameMatchIgnoresFilesWhoseUploadFailed(t *testing.T) {
-	host := newTurboLikeHost(t)
+	host := newSharedPageHost(t)
 	defer host.server.Close()
 
 	files := writeDistinctFiles(t, []string{"Scan 1.jpg", "x/Scan_1.jpg"})
-	job := turboLikeJob(host.server.URL, files)
+	job := sharedPageJob(host.server.URL, files)
 	// The host refuses Scan_1.jpg (a 404 from an unknown upload path).
 	refused := *job
 	spec := *job.HttpSpec

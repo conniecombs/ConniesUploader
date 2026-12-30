@@ -43,8 +43,12 @@ The active upload plugins are:
 - `imgur.com`
 - `imx.to`
 - `pixhost.cc`
-- `turboimagehost`
 - `vipr.im`
+
+**Upgrading from TurboImageHost?** Your old settings and gallery references
+are retained. Select a new host before uploading. Review the
+[upgrade and rollback steps](docs/guides/DESKTOP.md#turboimagehost-retirement)
+before running the scheduler.
 
 ## Latest Changelog
 
@@ -293,7 +297,7 @@ With the Python requirements installed and Go available, run the following from 
 python scripts/maintenance/package_app.py --bundle-dir build/local-4
 ```
 
-The package contains the Qt application, Go uploader, six host plugins and the native platform driver. The build also produces a checksum and a component inventory. See [build troubleshooting](docs/guides/BUILD_TROUBLESHOOTING.md) for Linux desktop dependencies.
+The package contains the Qt application, Go uploader, five host plugins and the native platform driver. The build also produces a checksum and a component inventory. See [build troubleshooting](docs/guides/BUILD_TROUBLESHOOTING.md) for Linux desktop dependencies.
 
 ## Usage
 

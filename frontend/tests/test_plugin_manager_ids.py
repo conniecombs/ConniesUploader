@@ -108,5 +108,14 @@ def test_reloading_plugins_starts_from_a_clean_state(fake_plugins):
 def test_the_bundled_plugins_have_unique_ids():
     manager = plugin_manager.PluginManager()
     ids = [plugin.id for plugin in manager.get_all_plugins()]
-    assert len(ids) == len(set(ids)) == 6
+    assert len(ids) == len(set(ids)) == 5
+    assert manager.load_errors == []
+
+
+def test_retired_plugin_left_on_disk_cannot_register_even_under_another_name(fake_plugins):
+    fake_plugins("turbo", _plugin_class("stale", "modules.plugins.turbo", "OldPlugin"))
+    fake_plugins("old", _plugin_class("TurboImageHost", "modules.plugins.old", "RetiredPlugin"))
+    manager = plugin_manager.PluginManager()
+    assert manager.get_service_names() == []
+    assert manager.get_plugin("turboimagehost") is None
     assert manager.load_errors == []

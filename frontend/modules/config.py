@@ -12,6 +12,9 @@ APP_VERSION = "4.0.0"
 USER_AGENT = f"ConniesUploader/{APP_VERSION}"
 
 # --- Constants ---
+TURBO_SERVICE_ID = "turboimagehost"
+TURBO_RETIRED_MESSAGE = "TurboImageHost has retired. Choose another image host to upload."
+
 PIXHOST_SERVICE_ID = "pixhost.cc"
 PIXHOST_LEGACY_SERVICE_ID = "pixhost.to"
 PIXHOST_SERVICE_ALIASES = (PIXHOST_SERVICE_ID, PIXHOST_LEGACY_SERVICE_ID)
@@ -27,9 +30,6 @@ IMX_DASHBOARD_URL = "https://imx.to/user/dashboard"
 IMX_GALLERY_ADD_URL = "https://imx.to/user/gallery/add"
 IMX_GALLERY_EDIT_URL = "https://imx.to/user/gallery/edit"
 
-# TURBO Constants
-TURBO_HOME_URL = "https://www.turboimagehost.com/"
-TURBO_LOGIN_URL = "https://www.turboimagehost.com/login.tu"
 
 # VIPR Constants
 VIPR_HOME_URL = "https://vipr.im/"
@@ -44,8 +44,24 @@ IMAGEBAM_UPLOAD_URL = "https://www.imagebam.com/upload"
 IMAGEBAM_GALLERIES_URL = "https://www.imagebam.com/my/galleries"
 
 
+# Historical page links and thumbnail links may use different subdomains.
+_TURBO_LINK = re.compile(r"(?<![\w-])(?:turboimagehost\.com|turboimg\.net)(?![\w-]|\.[\w-])", re.I)
+
+
+def has_turbo_link(text: str) -> bool:
+    """Flag retired domains locally without opening any stored URL."""
+    return bool(_TURBO_LINK.search(text or ""))
+
+
 def normalize_service_id(service_id: str) -> str:
     service_id = str(service_id or "").strip()
+    if service_id.casefold() in {
+        TURBO_SERVICE_ID,
+        "turboimagehost.com",
+        "www.turboimagehost.com",
+        "turbo",
+    }:
+        return TURBO_SERVICE_ID
     if service_id == PIXHOST_LEGACY_SERVICE_ID:
         return PIXHOST_SERVICE_ID
     return service_id

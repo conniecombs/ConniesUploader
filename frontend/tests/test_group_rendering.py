@@ -10,6 +10,15 @@ import pytest
 
 from modules.template_manager import TemplateManager
 from modules.group_output import render_output
+from modules.upload_galleries import gallery_for_group
+
+
+def test_historical_turbo_album_stays_on_its_own_service():
+    url = "https://www.turboimagehost.com/album/0007/archive"
+    group = SimpleNamespace(gallery_service="turboimagehost", gallery_url=url)
+    original = gallery_for_group(group, "turboimagehost", {})
+    assert original["id"] == "0007" and original["url"] == url
+    assert gallery_for_group(group, "imagebam.com", {}) is None
 
 
 @pytest.mark.unit

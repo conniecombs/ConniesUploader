@@ -5,7 +5,7 @@
 
 from dataclasses import dataclass, field
 
-from modules import queue_inputs, viper_storage
+from modules import config, queue_inputs, viper_storage
 from modules.imx_api import ImxApiError, validate_gallery_name
 from modules.upload_galleries import gallery_for_group
 
@@ -127,6 +127,14 @@ def select_jobs(groups, service, *, retry=False, paths=None):
     result = UploadChecks()
     selected = set(paths) if paths is not None else None
     for group in groups:
+        if (
+            config.normalize_service_id(getattr(group, "upload_service", ""))
+            == config.TURBO_SERVICE_ID
+        ):
+            result.details.append(
+                f"{group.title} used TurboImageHost. Start a new batch from the originals."
+            )
+            continue
         if retry:
             files = [
                 p

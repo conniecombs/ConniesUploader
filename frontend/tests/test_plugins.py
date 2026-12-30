@@ -166,9 +166,9 @@ class TestPluginSchemas(unittest.TestCase):
 
     def test_schema_has_required_fields(self):
         """Test that schemas contain required field properties."""
-        from modules.plugins import pixhost, imgur, turbo
+        from modules.plugins import pixhost, imgur
 
-        for plugin_module in [pixhost, imgur, turbo]:
+        for plugin_module in [pixhost, imgur]:
             plugin_class = getattr(
                 plugin_module, f"{plugin_module.__name__.split('.')[-1].capitalize()}Plugin"
             )
@@ -190,7 +190,7 @@ class TestPluginSchemas(unittest.TestCase):
 
     def test_standard_keys_used(self):
         """Test that plugins use standard configuration keys."""
-        from modules.plugins import pixhost, imgur, turbo, imagebam
+        from modules.plugins import pixhost, imgur, imagebam
 
         standard_keys = {
             "thumbnail_size",
@@ -204,11 +204,10 @@ class TestPluginSchemas(unittest.TestCase):
         class_name_map = {
             "pixhost": "PixhostPlugin",
             "imgur": "ImgurPlugin",
-            "turbo": "TurboPlugin",
             "imagebam": "ImageBamPlugin",
         }
 
-        for plugin_module in [pixhost, imgur, turbo, imagebam]:
+        for plugin_module in [pixhost, imgur, imagebam]:
             module_name = plugin_module.__name__.split(".")[-1]
             plugin_class = getattr(plugin_module, class_name_map[module_name])
             instance = plugin_class()
@@ -235,7 +234,7 @@ class TestPluginSchemas(unittest.TestCase):
 
     def test_plugin_schemas_do_not_duplicate_host_readiness_copy(self):
         """Credential readiness belongs in the live host readiness panel."""
-        from modules.plugins import imx, imgur, turbo, vipr
+        from modules.plugins import imx, imgur, vipr
 
         forbidden_text = [
             "requires credentials",
@@ -246,7 +245,6 @@ class TestPluginSchemas(unittest.TestCase):
         plugins = [
             imx.ImxPlugin(),
             imgur.ImgurPlugin(),
-            turbo.TurboPlugin(),
             vipr.ViprPlugin(),
         ]
 
@@ -563,59 +561,6 @@ class TestImxPlugin(unittest.TestCase):
         self.assertEqual(request["multipart_fields"]["gallery_id"]["value"], "group123")
 
 
-class TestTurboHttpSpec(unittest.TestCase):
-    """Turbo's spec is built once per job, from the job's first file."""
-
-    def test_per_file_fields_are_sidecar_tokens(self):
-        import os
-        import tempfile
-
-        from modules.plugins.turbo import TurboPlugin
-
-        with tempfile.TemporaryDirectory() as tmp:
-            first = os.path.join(tmp, "first.jpg")
-            with open(first, "wb") as handle:
-                handle.write(b"x" * 104)
-
-            fields = TurboPlugin().build_http_request(first, {}, {})["multipart_fields"]
-
-        # Values that differ per file are filled by the sidecar for each file;
-        # a literal taken from the first file would be sent for every file.
-        self.assertEqual(fields["qqtotalfilesize"]["value"], "{file_size}")
-        self.assertEqual(fields["qquuid"]["value"], "{upload_id}")
-        self.assertEqual(fields["qqfilename"]["value"], "{filename}")
-
-    def test_default_thumbnail_size_is_one_of_the_offered_values(self):
-        from modules.plugins.turbo import TurboPlugin
-
-        field = next(f for f in TurboPlugin().settings_schema if f.get("key") == "thumbnail_size")
-
-        self.assertIn(field["default"], field["values"])
-
-    def test_spec_without_thumbnail_setting_sends_the_schema_default(self):
-        from modules.plugins.turbo import TurboPlugin
-
-        plugin = TurboPlugin()
-        field = next(f for f in plugin.settings_schema if f.get("key") == "thumbnail_size")
-
-        fields = plugin.build_http_request("/tmp/image.jpg", {}, {})["multipart_fields"]
-
-        self.assertEqual(fields["thumb_size"]["value"], field["default"])
-
-    def test_saved_size_turbo_does_not_offer_is_sent_as_nearest_offered_size(self):
-        from modules.plugins.turbo import TurboPlugin
-
-        plugin = TurboPlugin()
-        sent = {
-            size: plugin.build_http_request("/tmp/i.jpg", {"thumbnail_size": size}, {})[
-                "multipart_fields"
-            ]["thumb_size"]["value"]
-            for size in ("180", "350", "999", "junk")
-        }
-
-        self.assertEqual(sent, {"180": "200", "350": "350", "999": "600", "junk": "200"})
-
-
 class TestImgurHttpSpec(unittest.TestCase):
     """Test Imgur generic HTTP runner specification."""
 
@@ -895,7 +840,7 @@ class TestPluginMetadata(unittest.TestCase):
 
     def test_metadata_required_fields(self):
         """Test that all plugins have required metadata fields."""
-        from modules.plugins import pixhost, imgur, turbo, imagebam, imx, vipr
+        from modules.plugins import pixhost, imgur, imagebam, imx, vipr
 
         required_fields = {"version", "author", "description", "implementation"}
 
@@ -903,13 +848,12 @@ class TestPluginMetadata(unittest.TestCase):
         class_name_map = {
             "pixhost": "PixhostPlugin",
             "imgur": "ImgurPlugin",
-            "turbo": "TurboPlugin",
             "imagebam": "ImageBamPlugin",
             "imx": "ImxPlugin",
             "vipr": "ViprPlugin",
         }
 
-        for plugin_module in [pixhost, imgur, turbo, imagebam, imx, vipr]:
+        for plugin_module in [pixhost, imgur, imagebam, imx, vipr]:
             module_name = plugin_module.__name__.split(".")[-1]
             plugin_class = getattr(plugin_module, class_name_map[module_name])
             instance = plugin_class()
@@ -974,8 +918,7 @@ class TestPluginDiscovery(unittest.TestCase):
         manager = PluginManager()
         manager.load_plugins()
 
-        # Should have loaded at least 6 plugins (pixhost, imx, vipr, turbo, imagebam, imgur)
-        self.assertGreaterEqual(manager.get_plugin_count(), 6)
+        self.assertGreaterEqual(manager.get_plugin_count(), 5)
 
     def test_loaded_plugins_have_valid_ids(self):
         """Test that all loaded plugins have valid IDs."""

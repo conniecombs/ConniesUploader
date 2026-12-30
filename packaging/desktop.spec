@@ -16,7 +16,7 @@ analysis = Analysis(
     pathex=[str(frontend)],
     binaries=[(sidecar, ".")],
     datas=[(str(assets / "logo.png"), ".")],
-    hiddenimports=collect_submodules("modules.plugins"),
+    hiddenimports=collect_submodules("modules.plugins", filter=lambda name: name not in excluded),
     excludes=excluded,
 )
 

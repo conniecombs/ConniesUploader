@@ -23,7 +23,6 @@ from tests_qt.test_settings import choose
         ("imx.to", "imx_api"),
         ("vipr.im", "vipr_user"),
         ("imgur.com", "imgur_client_id"),
-        ("turboimagehost", "turbo_user"),
         ("imagebam.com", "imagebam_user"),
     ],
 )
@@ -128,3 +127,18 @@ def test_recovery_actions_only_open_manager_paths(window, tmp_path, monkeypatch)
     report = DiagnosticsDialog(window)
     assert "private" not in report.text.lower() and "example.invalid" not in report.text
     assert all("Open " not in b.accessibleName() for b in report.findChildren(QPushButton))
+
+
+def test_retired_keyring_entries_are_never_accessed(qtbot, monkeypatch):
+    read, write, delete = Mock(return_value=""), Mock(), Mock()
+    monkeypatch.setattr("keyring.get_password", read)
+    monkeypatch.setattr("keyring.set_password", write)
+    monkeypatch.setattr("keyring.delete_password", delete)
+    account = CredentialsManager.load_all_credentials()
+    assert all("turbo" not in call.args[0] for call in read.call_args_list)
+    CredentialsManager.save_all_credentials({"turbo_user": "user", "turbo_pass": "secret"})
+    dialog = CredentialsDialog(account)
+    qtbot.addWidget(dialog)
+    assert not {"turbo_user", "turbo_pass"}.intersection(dialog.fields)
+    write.assert_not_called()
+    delete.assert_not_called()

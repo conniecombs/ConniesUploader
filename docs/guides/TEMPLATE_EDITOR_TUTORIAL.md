@@ -159,7 +159,7 @@ Use these when you want the app to handle all image formatting automatically:
 | IMX.to | The full-size image (`.../u/i/...`, derived from the `.../u/t/...` thumbnail). |
 | Pixhost | The full-size image (`imgN.pixhost.to/images/...`, derived from the `tN.pixhost.to/thumbs/...` thumbnail). |
 | Imgur | The uploaded image link. |
-| TurboImageHost, Vipr, ImageBam | The thumbnail image, because the app has no full-size image link for these hosts. |
+| Vipr, ImageBam | The thumbnail image, because the app has no full-size image link for these hosts. |
 
 ### 3. Batch & Gallery Placeholders
 

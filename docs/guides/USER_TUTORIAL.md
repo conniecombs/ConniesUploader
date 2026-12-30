@@ -139,7 +139,6 @@ Choose a host under `Destination`. On hosts offering `Auto Covers`, choose 0–1
 | --- | --- |
 | `Pixhost.cc` | `Content Type` (Safe or Adult), `Thumbnail Size` (150, 200, 250, 300, 350, 400, 450, 500), `Auto Covers`, `Save Links.txt`, and `Gallery Hash (Optional)`. |
 | `IMX.to` | `Thumbnail Size` (100, 150, 180, 250, 300, 600), `Thumbnail Format` (Fixed Width, Fixed Height, Proportional, Square), `Auto Covers`, `Save Links.txt`, and `Gallery ID (Optional)`. |
-| `TurboImageHost` | `Thumbnail Size` (150, 200, 250, 300, 350, 400, 500, 600), `Auto Covers`, `Save Links.txt`, and `Gallery ID (Optional)`. |
 | `Vipr.im` | `Thumbnail Size` (100x100, 170x170, 250x250, 300x300, 350x350, 500x500, 800x800), `Auto Covers`, `Save Links.txt`, and `Gallery ID`. |
 | `ImageBam` | `Content Type` (Safe or Adult), `Thumbnail Size` (100, 180, 250, 300), `Gallery Token (Optional)`, and `Save Links.txt`. |
 | `Imgur` | `Thumbnail Size` (Small square, Large square, Small, Medium, Large, Huge), `Content Type` (Safe or NSFW), `Save Links.txt`, `Album ID (Optional)`, and `Image Title (Optional)`. |
@@ -155,7 +154,6 @@ Open `Tools > Host credentials…`, choose the relevant tab and click `Save` aft
 | Pixhost uploads | None. |
 | IMX uploads and gallery creation with a first image | IMX API key, username, and password. Website listing and deletion also need a signed-in session. |
 | Vipr uploads and gallery refresh | Vipr username and password. |
-| TurboImageHost account upload | Turbo username and password. |
 | ImageBam account upload or automatic gallery creation | ImageBam email or username and password. |
 | Imgur uploads | Client ID for anonymous uploads or an OAuth access token for account uploads. |
 | ViperGirls posting | Enter the forum username and password separately in `Tools > ViperGirls tools… > Credentials…`. |
@@ -282,7 +280,7 @@ Changes to individual templates are merged with saved changes from other windows
 | `#all_full_images#` | All uploaded images formatted as image embeds using `#direct_url#` (full size where known, otherwise the thumbnail image). |
 | `#image_url#` | Viewer page URL for the first image when used directly, and for each image inside per-image formats. |
 | `#thumb_url#` | Thumbnail URL for the first image when used directly, and for each image inside per-image formats. |
-| `#direct_url#` | Image URL for the first image when used directly, and for each image inside per-image formats. It is the full-size image on IMX.to, Pixhost and Imgur, and the thumbnail image on hosts without a known full-size link (TurboImageHost, Vipr, ImageBam). It is never the viewer page. |
+| `#direct_url#` | Image URL for the first image when used directly, and for each image inside per-image formats. It is the full-size image on IMX.to, Pixhost and Imgur, and the thumbnail image on hosts without a known full-size link (Vipr, ImageBam). It is never the viewer page. |
 | `#gallery_link#` | Gallery URL built from the selected or created gallery. |
 | `#gallery_name#` | Gallery name when known, otherwise the batch title. |
 | `#gallery_id#` | Gallery ID or hash. |

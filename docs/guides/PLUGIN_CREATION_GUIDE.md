@@ -38,13 +38,12 @@ Python should own new website-specific parsing and success/failure decisions. Us
 
 ## Active Plugin Examples
 
-All six shipped plugins parse upload responses in Python.
+All five shipped plugins parse upload responses in Python.
 
 - `frontend/modules/plugins/imagebam.py`
 - `frontend/modules/plugins/imgur.py`
 - `frontend/modules/plugins/imx.py`
 - `frontend/modules/plugins/pixhost.py`
-- `frontend/modules/plugins/turbo.py`
 - `frontend/modules/plugins/vipr.py`
 
 ## Plugin Discovery

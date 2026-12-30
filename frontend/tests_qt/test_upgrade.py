@@ -10,6 +10,8 @@ import subprocess
 import sys
 from unittest.mock import patch
 
+import pytest
+
 
 def test_existing_profile_survives_save_and_restart(tmp_path):
     profile = tmp_path / ".conniesuploader"
@@ -137,3 +139,110 @@ def _upgrade():
     assert target["thread_id"] == "125" and target["notes"] == "Keep me"
     assert viper_storage.load_posting_history(strict=True)[0]["post_text"] == "Past post"
     assert viper_storage.load_scheduled_posts(strict=True)[0]["status"] == "pending"
+
+
+def test_turbo_upgrade_waits_for_a_destination_and_keeps_history(qtbot, tmp_path, monkeypatch):
+    from modules import config
+    from modules.gallery_service import GalleryRecord
+    from modules.settings_manager import SettingsManager
+    from modules.template_manager import TemplateManager
+    from modules.ui_qt.diagnostics import support_report
+    from modules.ui_qt.window import MainWindow
+    from tests_qt.test_settings import choose
+    from tests_qt.test_window import image
+    from tests_qt.conftest import Manager
+
+    path = tmp_path / "user_settings.json"
+    old = {
+        "service": "turboimagehost",
+        "thumbnail_size": "180",
+        "gallery_id": "007",
+        "save_links": True,
+        "cover_count": 4,
+        "output_format": "Archive",
+        "qt_anonymous_hosts": ["turboimagehost", "imagebam.com"],
+        "selected_gallery_by_service": {
+            "turboimagehost": {
+                "service": "turboimagehost",
+                "id": "008",
+                "name": "Prior selection",
+                "url": "https://www.turboimagehost.com/album/008/archive",
+            }
+        },
+        "unknown_key": True,
+        "pix_thumb": "350",
+    }
+    path.write_text(json.dumps(old), encoding="utf-8")
+    templates = tmp_path / "templates.json"
+    TemplateManager(str(templates)).set_template(
+        "Archive", "[if service=turboimagehost]#gallery_link#[/if]#all_images#"
+    )
+    before = templates.read_bytes()
+    monkeypatch.setattr(config, "SETTINGS_FILE", str(path))
+    monkeypatch.setattr(config, "LEGACY_SETTINGS_FILE", None)
+    monkeypatch.setattr("modules.ui_qt.uploads.UploadManager", Manager)
+    monkeypatch.setattr("modules.ui_qt.uploads.SidecarBridge.set_worker_count", lambda count: None)
+
+    def open_window():
+        win = MainWindow(
+            SettingsManager(),
+            TemplateManager(str(templates)),
+            None,
+            tmp_path / "output",
+            tmp_path / "history",
+        )
+        qtbot.addWidget(win, before_close_func=lambda w: w.shutdown())
+        win.show()
+        return win
+
+    with patch("keyring.get_password") as read:
+        win = open_window()
+        assert win.host.service.count() == 5 and win.host.service.currentIndex() == -1
+        assert win.host.plugin is None and win.host.retirement.isVisible()
+        assert "retired" in support_report(win)
+        assert win.host.issues({}) == [config.TURBO_RETIRED_MESSAGE]
+        assert win.host.upload_credentials({"turbo_user": "old"}) == {}
+        win.import_paths([image(tmp_path, "test.jpg")])
+        qtbot.waitUntil(lambda: not win.imports.busy)
+        assert not any(b.isEnabled() for b in (win.upload, win.retry, win.check_button))
+        win.check_upload()
+        win.start()
+        win.start(retry=True)
+        assert win.uploads.manager is None
+        read.assert_not_called()
+        win.host.workers.setValue(3)
+        win._save_preferences()
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        assert saved["service"] == "turboimagehost" and saved["global_worker_count"] == 3
+        assert saved["turbo_gallery_id"] == "007" and saved["turbo_thumb"] == "180"
+        win.close()
+        win = open_window()
+        assert win.host.plugin is None
+        with pytest.raises(ValueError):
+            win.host.select_gallery(GalleryRecord("turboimagehost", "008", "Old"))
+        win.import_paths([image(tmp_path, "fresh.jpg")])
+        qtbot.waitUntil(lambda: not win.imports.busy)
+        choose(win.host, "pixhost.cc")
+        assert win.upload.isEnabled() and not win.host.retirement.isVisible()
+        win.start()
+        manager = win.uploads.manager
+        [(jobs, cfg, _, _)] = manager.runs
+        assert cfg["service"] == "pixhost.cc" and cfg["thumbnail_size"] == "350"
+        assert cfg["cover_count"] == 0 and not cfg["save_links"]
+        assert not any(key.startswith("turbo_") for key in cfg)
+        assert "qt_anonymous_hosts" not in cfg
+        assert "turboimagehost" not in cfg.get("selected_gallery_by_service", {})
+        assert not any(value in ("007", "008") for value in cfg.values())
+        for files in jobs.values():
+            for file_path in files:
+                manager.finish(file_path)
+        qtbot.waitUntil(lambda: not win.uploads.busy)
+        win._save_preferences()
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        assert saved["service"] == "pixhost.cc" and saved["turbo_gallery_id"] == "007"
+        assert saved["turbo_cover_count"] == 4 and saved["turbo_links"]
+        assert saved["selected_gallery_by_service"] == old["selected_gallery_by_service"]
+        assert set(saved["qt_anonymous_hosts"]) == set(old["qt_anonymous_hosts"])
+        assert saved["output_format"] == "Archive" and saved["unknown_key"]
+        assert templates.read_bytes() == before
+        assert len(list(tmp_path.glob("*.before-turbo-*.bak"))) == 1

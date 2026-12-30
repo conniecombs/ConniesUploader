@@ -331,9 +331,9 @@ func TestExecuteHttpUploadFollowsViprUploadResultForm(t *testing.T) {
 	}
 }
 
-func TestExecuteHttpUploadResolvesTurboResultPageThumbnail(t *testing.T) {
+func TestExecuteHttpUploadResolvesSharedResultPageThumbnail(t *testing.T) {
 	tmpDir := t.TempDir()
-	imagePath := tmpDir + "/turbo-upload.jpg"
+	imagePath := tmpDir + "/session-upload.jpg"
 	if err := createTestImage(imagePath); err != nil {
 		t.Fatalf("Failed to create test image: %v", err)
 	}
@@ -351,10 +351,10 @@ func TestExecuteHttpUploadResolvesTurboResultPageThumbnail(t *testing.T) {
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"success":true,"newUrl":"` + baseURL + `/result"}`))
 		case "/result":
-			_, _ = w.Write([]byte(`<input id="imgCodeGG" value="https://www.turboimagehost.com/album/394761/miscellaneous">
+			_, _ = w.Write([]byte(`<input id="imgCodeGG" value="https://gallery.example/album/394761/miscellaneous">
 			<textarea id="imgCodeURF">
-				[URL=https://www.turboimagehost.com/p/123/other.jpg.html][IMG]https://s8d8.turboimg.net/t1/123_other.jpg[/IMG][/URL]
-				[URL=https://www.turboimagehost.com/p/124/turbo-upload.jpg.html][IMG]https://s8d8.turboimg.net/t1/124_turbo-upload.jpg[/IMG][/URL]
+				[URL=https://gallery.example/p/123/other.jpg.html][IMG]https://s8d8.thumbs.example/t1/123_other.jpg[/IMG][/URL]
+				[URL=https://gallery.example/p/124/session-upload.jpg.html][IMG]https://s8d8.thumbs.example/t1/124_session-upload.jpg[/IMG][/URL]
 			</textarea>`))
 		default:
 			http.NotFound(w, r)
@@ -365,7 +365,7 @@ func TestExecuteHttpUploadResolvesTurboResultPageThumbnail(t *testing.T) {
 
 	job := &JobRequest{
 		Action:  "http_upload",
-		Service: "turboimagehost",
+		Service: "gallery.example",
 		Files:   []string{imagePath},
 		Config:  map[string]string{},
 		Creds:   map[string]string{},
@@ -394,18 +394,18 @@ func TestExecuteHttpUploadResolvesTurboResultPageThumbnail(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExecuteHttpUpload failed: %v", err)
 	}
-	if result.URL != "https://www.turboimagehost.com/p/124/turbo-upload.jpg.html" {
+	if result.URL != "https://gallery.example/p/124/session-upload.jpg.html" {
 		t.Fatalf("url = %q", result.URL)
 	}
-	if result.Thumb != "https://s8d8.turboimg.net/t1/124_turbo-upload.jpg" {
+	if result.Thumb != "https://s8d8.thumbs.example/t1/124_session-upload.jpg" {
 		t.Fatalf("thumb = %q", result.Thumb)
 	}
-	if result.Data["gallery_url"] != "https://www.turboimagehost.com/album/394761/miscellaneous" {
+	if result.Data["gallery_url"] != "https://gallery.example/album/394761/miscellaneous" {
 		t.Fatalf("gallery_url = %q", result.Data["gallery_url"])
 	}
 }
 
-func TestExecuteHttpUploadResolvesTurboResultPageSanitizedFilename(t *testing.T) {
+func TestExecuteHttpUploadResolvesSharedResultPageSanitizedFilename(t *testing.T) {
 	tmpDir := t.TempDir()
 	imagePath := tmpDir + "/imx api.jpg"
 	if err := createTestImage(imagePath); err != nil {
@@ -425,9 +425,9 @@ func TestExecuteHttpUploadResolvesTurboResultPageSanitizedFilename(t *testing.T)
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"success":true,"newUrl":"` + baseURL + `/result"}`))
 		case "/result":
-			_, _ = w.Write([]byte(`<input id="imgCodeGG" value="https://www.turboimagehost.com/album/395178/miscellaneous">
+			_, _ = w.Write([]byte(`<input id="imgCodeGG" value="https://gallery.example/album/395178/miscellaneous">
 			<textarea id="imgCodeURF">
-				[URL=https://www.turboimagehost.com/p/123691283/imx_api.jpg.html][IMG]https://s8d9.turboimg.net/t1/123691283_imx_api.jpg[/IMG][/URL]
+				[URL=https://gallery.example/p/123691283/imx_api.jpg.html][IMG]https://s8d9.thumbs.example/t1/123691283_imx_api.jpg[/IMG][/URL]
 			</textarea>`))
 		default:
 			http.NotFound(w, r)
@@ -438,7 +438,7 @@ func TestExecuteHttpUploadResolvesTurboResultPageSanitizedFilename(t *testing.T)
 
 	job := &JobRequest{
 		Action:  "http_upload",
-		Service: "turboimagehost",
+		Service: "gallery.example",
 		Files:   []string{imagePath},
 		Config:  map[string]string{},
 		Creds:   map[string]string{},
@@ -467,13 +467,13 @@ func TestExecuteHttpUploadResolvesTurboResultPageSanitizedFilename(t *testing.T)
 	if err != nil {
 		t.Fatalf("ExecuteHttpUpload failed: %v", err)
 	}
-	if result.URL != "https://www.turboimagehost.com/p/123691283/imx_api.jpg.html" {
+	if result.URL != "https://gallery.example/p/123691283/imx_api.jpg.html" {
 		t.Fatalf("url = %q", result.URL)
 	}
-	if result.Thumb != "https://s8d9.turboimg.net/t1/123691283_imx_api.jpg" {
+	if result.Thumb != "https://s8d9.thumbs.example/t1/123691283_imx_api.jpg" {
 		t.Fatalf("thumb = %q", result.Thumb)
 	}
-	if result.Data["gallery_url"] != "https://www.turboimagehost.com/album/395178/miscellaneous" {
+	if result.Data["gallery_url"] != "https://gallery.example/album/395178/miscellaneous" {
 		t.Fatalf("gallery_url = %q", result.Data["gallery_url"])
 	}
 }

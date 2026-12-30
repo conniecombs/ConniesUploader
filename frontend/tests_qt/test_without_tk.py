@@ -76,6 +76,6 @@ if __name__ == "__main__":
     assert not window.windowIcon().pixmap(32).isNull()
     assert window.tray.icon().cacheKey() == window.windowIcon().cacheKey()
     assert window.windowTitle() == "Connie’s Uploader 4.0.0"
-    assert window.host.service.count() == 6
+    assert window.host.service.count() == 5
     assert [Path(p).name for p in window.view.paths()] == ["first image.png"]
     assert not window.uploads.manager

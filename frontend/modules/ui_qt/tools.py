@@ -245,8 +245,9 @@ class WindowTools(QObject):
             QMessageBox.question(
                 window,
                 "Run scheduled posts?",
-                "This will send all due ViperGirls posts, including overdue ones, while this window "
-                "is running. Close other copies of the uploader first. Start the scheduler?",
+                "Due ViperGirls posts, including overdue ones, will be sent while this window "
+                "is running. Posts with TurboImageHost links stay on hold. "
+                "Close other copies of the uploader first. Start the scheduler?",
                 QMessageBox.Yes | QMessageBox.No,
                 QMessageBox.No,
             )

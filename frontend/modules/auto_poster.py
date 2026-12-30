@@ -172,6 +172,11 @@ class AutoPoster:
         if not thread_name or thread_name == "Do Not Post":
             return ""
 
+        if config.has_turbo_link(content):
+            reason = "Review TurboImageHost links before posting."
+            self.skip(batch_index, reason)
+            return reason
+
         item = {
             "content": content,
             "thread": thread_name,

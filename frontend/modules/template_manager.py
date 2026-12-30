@@ -12,6 +12,8 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from loguru import logger
 
+from .config import has_turbo_link
+
 # The shared lock and unique-temp-file writer for JSON files in the user data
 # directory, so template saves follow the same rules as the other stores there.
 from .viper_storage import _STORAGE_LOCK, _atomic_write_json
@@ -464,6 +466,12 @@ class TemplateManager:
 
     def template_warnings(self, name: str, content: str) -> List[str]:
         warnings: List[str] = []
+        if has_turbo_link(content) or re.search(
+            r"""\[if\s+#?service#?\s*=\s*["']?turboimagehost\b""", content or "", re.I
+        ):
+            warnings.append(
+                "TurboImageHost has retired. Review old links and host conditions in a copy of this template."
+            )
         category = self.get_template_category(name)
         if self.resolve_output_format(name) == "BBCode" and category in {
             "BBCode",

@@ -123,3 +123,29 @@ def test_cancel_surfaces_persistence_error_without_dropping_the_row(manager, iso
     assert manager.cancel_button.isEnabled()
     assert manager.rows.topLevelItemCount() == 1
     assert viper_storage.load_scheduled_posts()[0]["status"] == "pending"
+
+
+def test_retired_cover_is_held_without_changing_a_scheduled_post(manager):
+    (post,) = viper_storage.load_scheduled_posts()
+    post["cover_thumbnail"] = "https://t1.turboimg.net/a.jpg"
+    viper_storage.save_scheduled_posts([post])
+    manager.refresh()
+    assert manager.rows.topLevelItem(0).text(1) == "ON HOLD"
+    assert manager.preview.toPlainText() == post["message"]
+    assert post["cover_thumbnail"] in manager.details.text()
+    assert manager.cancel_button.isEnabled()
+    assert viper_storage.load_scheduled_posts() == [post]
+    viper_storage.set_scheduled_post_status("01", "posted")
+    manager.refresh()
+    assert manager.rows.topLevelItem(0).text(1) == "POSTED"
+    assert not manager.cancel_button.isEnabled()
+
+
+def test_schedule_retired_links_preserves_original_preview(qtbot, isolated):
+    text = "Original [URL]https://turboimagehost.com/p/old[/URL]"
+    dialog = SchedulePostDialog(text, {"Legacy": "317"})
+    qtbot.addWidget(dialog)
+    dialog.thread.setCurrentIndex(0)
+    dialog.schedule.click()
+    assert "TurboImageHost" in isolated.call_args.args[2]
+    assert dialog.preview.toPlainText() == text and dialog.post is None

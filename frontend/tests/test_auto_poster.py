@@ -399,3 +399,12 @@ def test_post_for_a_batch_not_registered_at_start_is_recorded_and_reported():
     assert ("Batch A", "failure", TARGET_SET_LATE) in poster.history
     assert wait_until(lambda: not poster.is_running, timeout=5.0)
     assert FakeViperGirlsAPI.posted == []
+
+
+def test_retired_link_is_skipped_without_blocking_a_later_post():
+    poster = make_poster()
+    poster.begin_session([0, 1])
+    assert "TurboImageHost" in poster.queue_post(0, "[img]//s1.turboimg.net/01[/img]", "Thread")
+    poster.queue_post(1, "second", "Thread")
+    poster.process_ready(threading.Event())
+    assert FakeViperGirlsAPI.posted == [("123", "second")]

@@ -59,7 +59,7 @@ def thumbnail_size_for_service(service_id: str, settings: dict) -> str:
         return str(settings.get("imx_thumb", "180"))
     if service_id == config.PIXHOST_SERVICE_ID:
         return str(settings.get("pix_thumb", "200"))
-    if service_id == "turboimagehost":
+    if service_id == config.TURBO_SERVICE_ID:
         return str(settings.get("turbo_thumb", "200"))
     if service_id == "vipr.im":
         thumb_size = str(settings.get("vipr_thumb", "170x170"))

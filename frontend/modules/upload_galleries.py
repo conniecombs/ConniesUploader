@@ -15,7 +15,7 @@ from .gallery_service import gallery_url_for_service
 _GALLERY_FIELD_KEYS = {
     "imx.to": ("imx_gallery_id", "gallery_id"),
     config.PIXHOST_SERVICE_ID: ("pix_gallery_hash", "gallery_hash"),
-    "turboimagehost": ("turbo_gallery_id", "gallery_id"),
+    config.TURBO_SERVICE_ID: ("turbo_gallery_id", "gallery_id"),
     "imagebam.com": ("imagebam_gallery_id", "gallery_id"),
     "imgur.com": ("imgur_album_id", "album_id"),
 }
@@ -175,7 +175,7 @@ def gallery_for_group(
 
 def gallery_id_from_url(service_id: str, gallery_url: str) -> str:
     service_id = config.normalize_service_id(service_id)
-    if service_id == "turboimagehost" and "/album/" in gallery_url:
+    if service_id == config.TURBO_SERVICE_ID and "/album/" in gallery_url:
         return gallery_url.split("/album/", 1)[1].split("/", 1)[0].strip()
     if service_id == "imagebam.com" and "/view/" in gallery_url:
         return gallery_url.split("/view/", 1)[1].split("/", 1)[0].strip()

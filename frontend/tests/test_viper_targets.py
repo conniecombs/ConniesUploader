@@ -1055,3 +1055,33 @@ def test_viper_api_facade_refuses_sidecar_bridge_patch():
 
     with pytest.raises(AttributeError, match="patch modules.viper_client.SidecarBridge"):
         viper_api.SidecarBridge = object
+
+
+@pytest.mark.unit
+def test_turbo_holds_survive_scheduler_polls_without_affecting_other_posts(
+    due_scheduler, monkeypatch
+):
+    scheduler, api, now = due_scheduler
+    a, b = viper_storage.load_scheduled_posts()
+    a["message"] = "[url=https://www.TurboImageHost.com/p/old.html]first[/url]"
+    b["cover_thumbnail"] = "https://s9.turboimg.net/old.png"
+    viper_storage.save_scheduled_posts([a, b])
+    path = Path(viper_storage.SCHEDULED_POSTS_FILE)
+    legacy = {**a, "original_notes": ["retained"]}
+    legacy.pop("error")
+    path.write_text(json.dumps([legacy, b]), encoding="utf-8")
+    before = path.read_bytes()
+    with monkeypatch.context() as patch:
+        read = Mock(side_effect=AssertionError("Should not look up credentials"))
+        patch.setattr(scheduler, "_credentials", read)
+        assert scheduler.process_due_posts(now) == []
+        read.assert_not_called()
+    assert path.read_bytes() == before
+    api.login.assert_not_called()
+    other = "https://notturboimg.net/ https://turboimagehost.com.example.org/"
+    viper_storage.add_scheduled_post({**a, "id": "C", "message": other})
+    scheduler.process_due_posts(now)
+    scheduler.process_due_posts(now)
+    api.post_reply.assert_called_once_with("12345", other)
+    assert viper_storage.load_scheduled_posts()[:2] == [a, b]
+    assert json.loads(path.read_text(encoding="utf-8"))[0] == legacy

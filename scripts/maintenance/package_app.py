@@ -22,6 +22,7 @@ EXCLUDED = (
     "tkinterdnd2",
     "pystray",
     "pyperclip",
+    "modules.plugins.turbo",
     "PIL",
 )
 
@@ -73,7 +74,7 @@ def verify_package(archive):
     """Validate both the Python module table and the extracted files."""
     modules = archive.open_embedded_archive("PYZ.pyz").toc
     required = {"modules.ui_qt.app", "modules.ui_qt.window", "modules.sidecar"}
-    for plugin in ("imagebam", "imgur", "imx", "pixhost", "turbo", "vipr"):
+    for plugin in ("imagebam", "imgur", "imx", "pixhost", "vipr"):
         required.add(f"modules.plugins.{plugin}")
     missing = required.difference(modules)
     files = {name.replace("\\", "/") for name in archive.toc}
@@ -106,7 +107,7 @@ def verify_package(archive):
     )
     if forbidden:
         raise RuntimeError(
-            "Unexpected legacy UI or image libraries: " + ", ".join(sorted(forbidden))
+            "Unexpected legacy UI, plugin or image libraries: " + ", ".join(sorted(forbidden))
         )
     return sorted(name for name in files if name.startswith(("PySide6/", "shiboken6/")))
 

@@ -122,17 +122,16 @@ incomplete.
 ## Plugin Discovery
 
 Run `python scripts/diagnostics/check_plugins.py` and check the list loaded
-by `PluginManager`. A 4.0.0 build ships six services.
+by `PluginManager`. Current builds ship five services.
 
 - `imagebam.com`
 - `imgur.com`
 - `imx.to`
 - `pixhost.cc`
-- `turboimagehost`
 - `vipr.im`
 
 Resolve source import errors first. The packager collects `modules.plugins`
-and checks the six host modules inside the executable. When adding a host,
+and checks the five host modules inside the executable. When adding a host,
 update the verifier and its tests as described in the
 [contributor guide](../CONTRIBUTING.md#adding-or-updating-image-hosts).
 
@@ -171,7 +170,7 @@ locations.
 ## Verification Checklist
 
 - [ ] Confirm the packager verified the executable. For a bundle, launch a freshly extracted copy.
-- [ ] Open **Tools → Diagnostics** and check the version, platform and six loaded plugins.
+- [ ] Open **Tools → Diagnostics** and check the version, platform and five loaded plugins.
 - [ ] Drop a folder into the queue and run **Check upload** without sending files.
 - [ ] Open **Tools → Gallery manager** and **Tools → Template editor**.
 - [ ] Use a local fixture or approved test account to check a small upload, Activity and saved output. Keep scheduled posting off.

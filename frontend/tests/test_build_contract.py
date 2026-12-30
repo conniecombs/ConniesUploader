@@ -218,7 +218,7 @@ def test_version_strings_agree():
     assert re.search(rf"^## \[{re.escape(expected)}\] - 2026-12-21$", changelog, re.MULTILINE)
     assert (ROOT / "docs" / "releases" / f"RELEASE_NOTES_v{expected}.md").is_file()
     plugins = PluginManager().get_all_plugins()
-    assert len(plugins) == 6
+    assert len(plugins) == 5
     for plugin in plugins:
         assert plugin.metadata.get("version") == expected, plugin.id
 

@@ -11,8 +11,9 @@ from datetime import datetime
 from typing import Dict, Any, List, Optional, Tuple
 from loguru import logger
 from . import config
+from .credentials_manager import CredentialsManager
 from .exceptions import InvalidConfigException
-from .host_settings import SERVICE_ALIASES
+from .host_settings import restore_host_aliases
 
 try:
     from jsonschema import Draft7Validator, validate, ValidationError as JsonSchemaValidationError
@@ -22,9 +23,7 @@ except ImportError:
     JSONSCHEMA_AVAILABLE = False
     logger.warning("jsonschema not installed - configuration validation disabled")
 
-# Secrets live in the keyring, never in the settings file. An older bug wrote
-# the IMX API key here as "api_key".
-_SECRET_KEYS = ("api_key",)
+_SECRET_KEYS = CredentialsManager.SETTINGS_EXCLUSIONS
 _UNREPAIRABLE = object()
 
 
@@ -72,16 +71,6 @@ class SettingsManager:
                 "minimum": config.MIN_THREAD_COUNT,
                 "maximum": config.MAX_THREAD_COUNT,
             },
-            # TurboImageHost settings
-            "turbo_content": {"type": "string"},
-            "turbo_thumb": {"type": "string", "pattern": "^[0-9]+$"},
-            "turbo_cover_count": {"type": "integer", "minimum": 0, "maximum": 10},
-            "turbo_links": {"type": "boolean"},
-            "turbo_threads": {
-                "type": "integer",
-                "minimum": config.MIN_THREAD_COUNT,
-                "maximum": config.MAX_THREAD_COUNT,
-            },
             # Output settings
             "output_format": {"type": "string"},
             "auto_copy": {"type": "boolean"},
@@ -123,7 +112,6 @@ class SettingsManager:
             "gallery_id": {"type": "string"},
             "imx_gallery_id": {"type": "string"},
             "pix_gallery_hash": {"type": "string"},
-            "turbo_gallery_id": {"type": "string"},
             "imagebam_gallery_id": {"type": "string"},
             # Escape hatch, not shown in the window: true sends every host
             # through its legacy Go upload specs instead of Python parsing.
@@ -134,6 +122,7 @@ class SettingsManager:
 
     def __init__(self):
         self.filepath = config.SETTINGS_FILE
+        self._before_retirement: Optional[str] = None
         # Set by load(): details of an unreadable settings file that was
         # backed up and replaced by defaults, for a notice at startup.
         self.recovery_issue: Optional[Dict[str, Any]] = None
@@ -156,10 +145,6 @@ class SettingsManager:
             "pix_links": False,
             "pix_mk_gal": False,
             "pix_threads": 3,
-            "turbo_content": "Safe",
-            "turbo_thumb": "200",
-            "turbo_cover_count": 0,  # Was turbo_cover
-            "turbo_threads": 2,
             "output_format": "BBCode",
             "auto_copy": False,
             "confirm_before_posting": False,
@@ -182,7 +167,6 @@ class SettingsManager:
             "imgur_title": "",
             "imgur_threads": 2,
             "imx_gallery_id": "",
-            "turbo_gallery_id": "",
             "legacy_upload_parsing": False,
         }
 
@@ -325,7 +309,7 @@ class SettingsManager:
                 )
 
         # Validate cover counts don't exceed total
-        for service_prefix in ["imx", "pix", "turbo", "vipr", "imagebam"]:
+        for service_prefix in ["imx", "pix", "vipr", "imagebam"]:
             cover_key = f"{service_prefix}_cover_count"
             if cover_key in data:
                 cover_count = data[cover_key]
@@ -351,7 +335,6 @@ class SettingsManager:
         return [
             "imx_threads",
             "pix_threads",
-            "turbo_threads",
             "vipr_threads",
             "imagebam_threads",
             "imgur_threads",
@@ -445,25 +428,47 @@ class SettingsManager:
                 notes.append(f"{key}: {value!r} removed")
         return repaired, notes
 
-    @staticmethod
-    def _repair_turbo_thumb(data: Dict[str, Any], notes: List[str]) -> None:
-        """Move a Turbo thumbnail size Turbo does not offer to the nearest one.
+    def _prepare_turbo_retirement(self, original, merged):
+        """Keep the original values for rollback before the first preferences write."""
+        if original.get("turbo_retirement_version") == 1:
+            return
+        anonymous = original.get("qt_anonymous_hosts")
+        selections = original.get("selected_gallery_by_service")
+        if not (
+            merged["service"] == config.TURBO_SERVICE_ID
+            or any(key.startswith("turbo_") for key in original)
+            or any(
+                config.normalize_service_id(host) == config.TURBO_SERVICE_ID
+                for hosts in (anonymous, selections)
+                if isinstance(hosts, (list, dict))
+                for host in hosts
+            )
+        ):
+            return
 
-        Before v3.2.0 the default was 180, which Turbo does not offer: uploads
-        send the nearest offered size, so the setting (and ``#thumb_size#``)
-        must name that size too.
-        """
+        # The old reader still understands the host-specific fields. Keep them
+        # in place, including values the retired plugin used to round or clamp.
+        self._before_retirement = json.dumps(
+            {key: value for key, value in original.items() if key not in _SECRET_KEYS}, indent=4
+        )
+        merged["turbo_retirement_version"] = 1
+
+    def _backup_before_retirement(self, folder, basename):
+        if self._before_retirement is None:
+            return
+        fd, path = tempfile.mkstemp(prefix=f"{basename}.before-turbo-", suffix=".bak", dir=folder)
         try:
-            from .plugins.turbo import TurboPlugin
-        except ImportError as e:  # pragma: no cover - plugin missing from a build
-            logger.debug(f"Turbo thumbnail sizes unavailable: {e}")
-            return
-        value = data.get("turbo_thumb")
-        if value is None or str(value) in TurboPlugin.THUMBNAIL_SIZES:
-            return
-        offered = TurboPlugin._offered_thumbnail_size(value)
-        data["turbo_thumb"] = offered
-        notes.append(f"turbo_thumb: {value!r} -> {offered!r} (nearest size Turbo offers)")
+            with os.fdopen(fd, "w+", encoding="utf-8") as handle:
+                handle.write(self._before_retirement)
+                handle.flush()
+                os.fsync(handle.fileno())
+                handle.seek(0)
+                if handle.read() != self._before_retirement:
+                    raise OSError("Could not verify the settings backup.")
+        except BaseException:
+            os.unlink(path)
+            raise
+        self._before_retirement = None
 
     def _log_repairs(self, action: str) -> None:
         if self.repairs:
@@ -515,6 +520,7 @@ class SettingsManager:
         target = os.fspath(self.filepath)
         folder = os.path.dirname(os.path.abspath(target))
         os.makedirs(folder, exist_ok=True)
+        self._backup_before_retirement(folder, os.path.basename(target))
         fd, tmp_path = tempfile.mkstemp(
             prefix=f".{os.path.basename(target)}.", suffix=".tmp", dir=folder
         )
@@ -542,6 +548,7 @@ class SettingsManager:
             Settings dictionary (defaults merged with loaded settings)
         """
         self.recovery_issue = None
+        self._before_retirement = None
         self.repairs = []
         if not os.path.exists(self.filepath):
             return dict(self.defaults)
@@ -558,21 +565,17 @@ class SettingsManager:
         try:
             # Merge with defaults. Older settings files did not have a global
             # thread limit, so seed it from the previous representative value.
-            merged_input = {**self.defaults, **data}
+            scoped = data.copy()
+            restore_host_aliases(scoped)
+            merged_input = {**self.defaults, **scoped}
             merged_input["service"] = config.normalize_service_id(merged_input.get("service", ""))
-            # A legacy file may have only the selected host's plain fields.
-            # Give those precedence over defaults, never over explicit aliases.
-            if "service" in data:
-                for key, alias in SERVICE_ALIASES.get(merged_input["service"], {}).items():
-                    if key in data and alias not in data:
-                        merged_input[alias] = data[key]
             if "global_thread_limit" not in data:
                 merged_input["global_thread_limit"] = data.get(
                     "imx_threads", self.defaults["global_thread_limit"]
                 )
             merged = self.normalize_numeric_ranges(merged_input)
             merged, self.repairs = self._repair_settings(merged)
-            self._repair_turbo_thumb(merged, self.repairs)
+            self._prepare_turbo_retirement(data, merged)
             self._log_repairs("loading")
 
             validation_errors = self.validate_settings(merged)

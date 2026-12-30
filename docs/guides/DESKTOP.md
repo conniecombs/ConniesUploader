@@ -1,9 +1,63 @@
-# Desktop guide for 4.0.0
+# Desktop guide
 
 Connie’s Uploader uses PySide6 on Windows, Linux and macOS. Start by
 reviewing the [upgrade notes](../releases/RELEASE_NOTES_v4.0.0.md) if you
 have an existing 3.x profile. The same profile stores your settings,
 templates, pinned galleries, forum targets, scheduled posts and history.
+
+## TurboImageHost retirement
+
+1. **Protect the originals.** Before upgrading, stop scheduled posting, save
+   unsaved output and close every copy of the app. Make a private copy of
+   your home folder’s `.conniesuploader` directory, including
+   `user_settings.json`, `templates.json`, `gallery_cache.json`,
+   `saved_threads.json`, `scheduled_posts.json`, `posting_history.json` and
+   `history/`. Also copy your output folder, any `_links.txt` files, source
+   images and older working-directory `user_settings.json` or
+   `user_templates.json` files. The app cannot recover a missing original
+   from a link alone.
+2. **Review your old work.** A profile last set to TurboImageHost opens
+   with the host selector empty. You can still use the template editor,
+   posting history and scheduled posts. Search copies of output, templates
+   and gallery records for `turboimagehost`, `turboimg.net` and old album
+   IDs. Keep the originals. Edit a copy of any template with fixed links
+   or a condition such as `[if service=turboimagehost]`. Conditional blocks
+   for Turbo will no longer match new uploads.
+3. **Choose a destination.** Select a host, confirm the account, content
+   type, thumbnail size and covers, and choose a gallery on that host.
+   Use **Save preferences** to remember the choice. Existing Turbo IDs
+   cannot identify galleries on a different service. No files are uploaded
+   or moved automatically.
+4. **Test with one new batch.** Use original files, a separate output folder
+   and **Do Not Post**. Run **Check upload**, then start the upload when
+   ready. Compare the image count, order, covers, viewer links, thumbnails
+   and gallery. Keep a private list matching each original and old link to
+   the verified new link. Repeat for the remaining batches. Previously
+   published posts require manual edits.
+5. **Review the queue.** In **Tools → Scheduled posts**, pending posts
+   containing `turboimagehost.com` or `turboimg.net` in their text or cover
+   are marked **ON HOLD**. The scheduler skips them and processes other due
+   posts. Old text, times, IDs and status remain on disk. Copy the old text
+   before cancelling a post. Cancellation removes the queue entry.
+   Verify new output and the target before scheduling a replacement.
+   Automatic posting also skips fresh output containing these domains.
+   Shortened links and other domains require manual review.
+
+**Rollback.** Before the first settings rewrite on an affected profile,
+the app creates a `user_settings.json.before-turbo-*.bak` file alongside
+the settings. It contains the previous JSON values excluding recognized
+credential fields. If backup fails, the settings file stays in place.
+This backup covers settings only. Keep it private. Old Turbo keyring entries
+are left untouched. If you later choose to remove them, use your operating
+system’s credential manager for `ImageUploader:turbo_user` and
+`ImageUploader:turbo_pass` after the rollback period.
+
+To revert, stop posting, close the app and back up the current profile and
+new output separately. Restore the saved settings to `user_settings.json`
+with the app closed. Restore other files selectively to avoid overwriting
+new work. Older versions can send held posts because they still appear
+pending. Keep their scheduler off and review the queue and forum before
+any further posting. Avoid using the retired host in older builds.
 
 ## Launch
 
@@ -98,8 +152,7 @@ An explicit batch assignment takes precedence over the default.
 | Pixhost | Load saved galleries, import a URL or hash, create, remove from the local cache |
 
 **Delete on host** can remove the gallery and its images. **Remove saved**
-only changes the local Pixhost cache. Imgur and TurboImageHost keep their
-destination fields in the main window.
+only changes the local Pixhost cache. Imgur keeps its album field in the main window.
 
 ## ViperGirls publishing
 
@@ -128,7 +181,7 @@ destination fields in the main window.
 
 **Run scheduled posts** starts off each time you open the app. Check
 **Tools → Scheduled posts** first. Enabling the scheduler can immediately
-publish all overdue posts. It checks once a minute, including while the
+publish eligible overdue posts. It checks once a minute, including while the
 app is in the tray. Stop it to change or test the forum account.
 Exiting leaves pending posts on disk. Run only one scheduler at a time.
 

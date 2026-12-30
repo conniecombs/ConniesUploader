@@ -81,6 +81,7 @@ class MainWindow(QMainWindow):
         self.clock.setInterval(1000)
         self.clock.timeout.connect(self._estimate)
         self.host.changed.connect(self._host_changed)
+        self.host.service.currentIndexChanged.connect(self.refresh)
         self.view.queue_changed.connect(self.refresh)
         self.view.files_dropped.connect(self.import_paths)
         self.view.files_dropped_on_batch.connect(self.import_paths)
@@ -395,8 +396,9 @@ class MainWindow(QMainWindow):
         for widget in (self.sidebar, self.browse, self.add_files, self.add_folder):
             widget.setEnabled(not busy)
         self.clear_button.setEnabled(bool(counts) or self.imports.busy)
-        self.upload.setEnabled(not busy and any(b.pending_count for b in self.view.batches))
-        self.retry.setEnabled(not busy and bool(failed))
+        can_start = not busy and self.host.plugin is not None
+        self.upload.setEnabled(can_start and any(b.pending_count for b in self.view.batches))
+        self.retry.setEnabled(can_start and bool(failed))
         self.check_button.setEnabled(self.upload.isEnabled() or self.retry.isEnabled())
         self.stop_button.setEnabled(self.imports.busy or self.uploads.can_stop)
         self.copy_button.setEnabled(not busy and bool(self.uploads.texts))
@@ -489,7 +491,7 @@ class MainWindow(QMainWindow):
 
     def _credentials(self):
         if self._load_credentials():
-            fields = self.host.plugin.metadata.get("credentials")
+            fields = self.host.plugin.metadata.get("credentials") if self.host.plugin else None
             key = fields[0]["key"] if fields else None
             run_dialog(CredentialsDialog(self.credentials, self, focus_key=key))
 
@@ -536,6 +538,10 @@ class MainWindow(QMainWindow):
         if self.imports.busy or self.uploads.busy:
             return
         plugin = self.host.plugin
+        if plugin is None:
+            self.note(config.TURBO_RETIRED_MESSAGE)
+            self.host.service.setFocus()
+            return
         checks = select_jobs(self.view.groups, plugin.id, retry=retry, paths=paths)
         needs_account = plugin.metadata.get("credentials") and (
             plugin.id == "imgur.com" or not self.host.anonymous.isChecked()

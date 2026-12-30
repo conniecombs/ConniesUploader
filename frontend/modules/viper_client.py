@@ -28,6 +28,7 @@ from modules.viper_storage import (
     add_scheduled_post,
     cancel_scheduled_post,
     extract_thread_id,
+    held_for_turbo_links,
     load_scheduled_posts,
     normalize_thread_input,
     normalize_thread_record,
@@ -359,6 +360,7 @@ class ViperGirlsPostScheduler:
             post
             for post in load_scheduled_posts()
             if post.get("status") == "pending"
+            and not held_for_turbo_links(post)
             and (scheduled_at := _parse_scheduled_time(post.get("scheduled_time", "")))
             and scheduled_at <= now_utc
         ]

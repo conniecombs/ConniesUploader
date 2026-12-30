@@ -4,7 +4,7 @@
 """Match a host's result-page entries to the files of one upload job.
 
 Some hosts answer an upload with a page that lists every image of the
-upload session instead of the image just uploaded (Turbo, ImageBam). A
+upload session instead of the image just uploaded (e.g. ImageBam). A
 ``ResultPageMatcher`` decides which listed entry belongs to which file,
 shared by all files of one job and safe to use from several threads. Every
 entry goes to at most one file.

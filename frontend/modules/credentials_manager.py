@@ -61,24 +61,6 @@ class CredentialsManager:
                 },
             ],
         },
-        "Turbo": {
-            "label": "Turbo",
-            "fields": [
-                {
-                    "key": "turbo_user",
-                    "label": "Username:",
-                    "keyring_service": "ImageUploader:turbo_user",
-                    "keyring_username": "user",
-                },
-                {
-                    "key": "turbo_pass",
-                    "label": "Password:",
-                    "keyring_service": "ImageUploader:turbo_pass",
-                    "keyring_username": "pass",
-                    "show": "*",
-                },
-            ],
-        },
         "Vipr": {
             "label": "Vipr",
             "fields": [
@@ -135,6 +117,11 @@ class CredentialsManager:
                 },
             ],
         },
+    }
+
+    # Keep legacy keys out of settings even after their keyring UI has retired.
+    SETTINGS_EXCLUSIONS = {"api_key", "turbo_user", "turbo_pass"} | {
+        field["key"] for service in SERVICE_CONFIGS.values() for field in service["fields"]
     }
 
     @classmethod

@@ -248,8 +248,11 @@ def test_explicit_save_preserves_host_login_choices_and_hidden_gallery_option(wi
     assert restored.upload_credentials(credentials) == {}
     assert restored.configuration()["auto_gallery"]
     restored.anonymous.setChecked(False)
-    restored.service.setCurrentIndex(restored.service.findData("turboimagehost"))
-    assert restored.upload_credentials(credentials) == {"turbo_user": "user"}
+    assert restored.service.findData("turboimagehost") == -1
+    assert restored.upload_credentials(credentials) == {
+        "imagebam_user": "account",
+        "imagebam_pass": "secret",
+    }
     assert restored.preferences()["qt_anonymous_hosts"] == ["imgur.com"]
 
 

@@ -1,3 +1,4 @@
+import json
 from unittest.mock import Mock
 
 from modules.gallery_cache import GalleryCache
@@ -829,6 +830,28 @@ def test_delete_gallery_rejects_unsupported_service_without_sidecar_call():
 
     assert result.status == GalleryStatus.UNSUPPORTED
     assert bridge.calls == []
+
+
+def test_other_host_writes_preserve_the_retired_gallery_archive(tmp_path):
+    path = tmp_path / "gallery_cache.json"
+    old = {
+        "0007": {
+            "name": "Album",
+            "url": "https://www.turboimagehost.com/album/0007/a",
+            "pinned": True,
+            "notes": ["original", "café"],
+        },
+        "incomplete": None,
+    }
+    path.write_text(json.dumps({"services": {"turboimagehost": old}}), encoding="utf-8")
+    cache = GalleryCache(str(path))
+    item = GalleryRecord("vipr.im", "12", "New")
+    cache.upsert_record(item)
+    cache.toggle_pinned(item)
+    cache.remove_record(item.service, item.id)
+    assert json.loads(path.read_text(encoding="utf-8"))["services"]["turboimagehost"] == old
+    (album,) = cache.records_for_service("turboimagehost")
+    assert album.id == "0007" and album.raw["pinned"] and album.url == old["0007"]["url"]
 
 
 def test_gallery_cache_persists_records_pins_and_last_used(tmp_path):
