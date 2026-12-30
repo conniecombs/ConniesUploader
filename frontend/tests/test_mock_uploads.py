@@ -7,7 +7,7 @@
 Mock Upload Test Program - Fully Functional Plugin Testing
 
 Demonstrates the complete plugin system with mock uploads:
-- All 6 plugins tested
+- All bundled plugins tested
 - Mock upload responses
 - Schema-based UI validation
 - Helper function integration
@@ -103,15 +103,6 @@ class MockUploadResponses:
         )
 
     @staticmethod
-    def turbo(filename: str) -> MockUploadResult:
-        """Mock TurboImageHost upload response."""
-        img_id = f"turbo{len(filename)}"
-        return MockUploadResult(
-            viewer_url=f"https://www.turboimagehost.com/p/{img_id}",
-            thumb_url=f"https://www.turboimagehost.com/th/{img_id}.jpg",
-        )
-
-    @staticmethod
     def imagebam(filename: str) -> MockUploadResult:
         """Mock ImageBam upload response."""
         img_id = f"bam{len(filename)}img"
@@ -199,8 +190,6 @@ class MockUploadSimulator:
             result = self.responses.pixhost(file.name)
         elif "imx" in plugin_id:
             result = self.responses.imx(file.name)
-        elif "turbo" in plugin_id:
-            result = self.responses.turbo(file.name)
         elif "imagebam" in plugin_id:
             result = self.responses.imagebam(file.name)
         elif "imgur" in plugin_id:
@@ -263,7 +252,7 @@ class PluginTestRunner:
                 print(f"    ✗ {filename}: {error}")
             return False
 
-        return len(plugins) >= 6
+        return len(plugins) >= 5
 
     def test_plugin_metadata(self, plugin) -> bool:
         """Test plugin metadata completeness."""

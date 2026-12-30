@@ -19,7 +19,7 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
 )
 
-from modules import viper_storage
+from modules import config, viper_storage
 from .viper_posts import PostListDialog, button, local_time
 
 
@@ -96,6 +96,11 @@ class SchedulePostDialog(QDialog):
         if not self._text.strip():
             QMessageBox.warning(self, "Schedule post", "The post is empty.")
             return
+        if config.has_turbo_link(self._text):
+            QMessageBox.warning(
+                self, "Schedule post", "Replace the retired TurboImageHost links before scheduling."
+            )
+            return
         stamp = self.when.dateTime()
         if not stamp.isValid() or stamp.toSecsSinceEpoch() <= QDateTime.currentSecsSinceEpoch():
             QMessageBox.warning(self, "Schedule post", "Choose a time in the future.")
@@ -131,7 +136,7 @@ class ScheduledPostsDialog(PostListDialog):
                     p,
                     [
                         local_time(p["scheduled_time"]),
-                        p["status"].upper(),
+                        "ON HOLD" if viper_storage.held_for_turbo_links(p) else p["status"].upper(),
                         p["thread_id"],
                         p["thread_name"],
                     ],
@@ -143,7 +148,14 @@ class ScheduledPostsDialog(PostListDialog):
 
     def selection_changed(self):
         super().selection_changed()
-        self.cancel_button.setEnabled(self.selected().get("status") == "pending")
+        post = self.selected()
+        self.cancel_button.setEnabled(post.get("status") == "pending")
+        if viper_storage.held_for_turbo_links(post):
+            note = "On hold for TurboImageHost links. Copy the text and verify replacement links before scheduling a new post."
+            if post.get("cover_thumbnail"):
+                note += "\nCover: " + post["cover_thumbnail"]
+            self.details.setText(note)
+            self.details.show()
 
     def cancel_post(self):
         post = self.selected()

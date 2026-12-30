@@ -24,6 +24,16 @@ def store(tmp_path, monkeypatch):
     return SettingsManager()
 
 
+@pytest.mark.parametrize("retry", [True, False])
+def test_retired_batch_is_never_rerouted_to_the_new_host(retry):
+    group = QueueGroup("Older", ["one.jpg"])
+    group.batch.add("one.jpg")
+    group.upload_service = "turboimagehost"
+    checks = select_jobs([group], "pixhost.cc", retry=retry)
+    assert not checks.jobs
+    assert "originals" in checks.details[0]
+
+
 def test_host_settings_survive_saving_on_another_host(qtbot, store):
     host = panel(qtbot, **store.load())
     host.threads.setValue(7)
@@ -159,8 +169,8 @@ def test_legacy_plain_fields_are_mapped_before_defaults(qtbot, store):
     assert not migrated.links.isChecked()
     choose(migrated, "vipr.im")
     assert not migrated.links.isChecked()
-    choose(migrated, "turboimagehost")
-    assert migrated.links.isChecked()
+    # Retired preferences keep their original type.
+    assert migrated.preferences()["turbo_links"] == "true"
     choose(migrated, "pixhost.cc")
     store.save(migrated.preferences())
     host = panel(qtbot, **store.load())
@@ -173,8 +183,7 @@ def test_legacy_plain_fields_are_mapped_before_defaults(qtbot, store):
     ("service", "alias", "other"),
     [
         ("imx.to", "imx_gallery_id", "imagebam.com"),
-        ("imagebam.com", "imagebam_gallery_id", "turboimagehost"),
-        ("turboimagehost", "turbo_gallery_id", "imx.to"),
+        ("imagebam.com", "imagebam_gallery_id", "imx.to"),
     ],
 )
 def test_legacy_gallery_id_stays_with_the_original_service(qtbot, store, service, alias, other):

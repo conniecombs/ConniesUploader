@@ -82,11 +82,11 @@ def test_other_hosts_keep_a_separate_cover_job(manager):
     group = Group("Beach", files, covers=["/set/cover.jpg"])
 
     # The legacy path: this fake bridge opens no transport sessions.
-    cfg = {"service": "turboimagehost", "auto_gallery": True, "legacy_upload_parsing": True}
+    cfg = {"service": "pixhost.cc", "legacy_upload_parsing": True}
     um._dispatch_jobs({group: list(files)}, cfg, {})
 
     assert _job_files(bridge) == [["cover.jpg"], ["p1.jpg"]]
-    assert bridge.sent[0]["config"]["thumbnail_size"] == "600"
+    assert bridge.sent[0]["config"]["thumbnail_size"] == "500"
 
 
 class GroupWithoutChosenCovers:

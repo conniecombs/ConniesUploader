@@ -10,6 +10,7 @@ from PySide6.QtWidgets import (
     QCheckBox,
     QComboBox,
     QFormLayout,
+    QLabel,
     QLineEdit,
     QPushButton,
     QSpinBox,
@@ -19,17 +20,17 @@ from PySide6.QtWidgets import (
 
 from modules import config
 from modules.credentials_manager import CredentialsManager
-from modules.host_settings import SERVICE_ALIASES, settings_for_service
+from modules.host_settings import (
+    SERVICE_ALIASES,
+    restore_host_aliases,
+    settings_for_service,
+    upload_settings,
+)
 from modules.plugin_manager import PluginManager
 from modules.upload_galleries import gallery_selection_matches_field, selected_gallery_for_service
 
-_OPTIONAL_LOGIN = {"imagebam.com", "turboimagehost", "imgur.com"}
+_OPTIONAL_LOGIN = {"imagebam.com", "imgur.com"}
 _GALLERY_KEYS = {"gallery_id", "gallery_hash", "album_id", "vipr_gal_id"}
-_CREDENTIAL_KEYS = {
-    field["key"]
-    for service in CredentialsManager.SERVICE_CONFIGS.values()
-    for field in service["fields"]
-}
 
 
 def _fields(schema):
@@ -84,7 +85,8 @@ class HostSettings(QWidget):
         super().__init__(parent)
         self._saved = deepcopy(settings)
         self._unmatched_vipr_name = ""
-        for key in _CREDENTIAL_KEYS | {"api_key"}:
+        restore_host_aliases(self._saved)
+        for key in CredentialsManager.SETTINGS_EXCLUSIONS:
             self._saved.pop(key, None)
         self._plugins = PluginManager()
         self._controls = {}
@@ -112,8 +114,12 @@ class HostSettings(QWidget):
         saved_hosts = self._saved.pop("qt_anonymous_hosts", None)
         self._anonymous_hosts = {
             host
-            for host in _OPTIONAL_LOGIN
-            if isinstance(saved_hosts, list) and host in saved_hosts
+            for host in (saved_hosts if isinstance(saved_hosts, list) else [])
+            if isinstance(host, str)
+            and (
+                host in _OPTIONAL_LOGIN
+                or config.normalize_service_id(host) == config.TURBO_SERVICE_ID
+            )
         }
         self._pages = QStackedWidget()
 
@@ -121,6 +127,9 @@ class HostSettings(QWidget):
         form.setContentsMargins(0, 0, 0, 0)
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)
         form.addRow("Image host", self.service)
+        self.retirement = QLabel(config.TURBO_RETIRED_MESSAGE)
+        self.retirement.setWordWrap(True)
+        form.addRow(self.retirement)
         form.addRow("Worker count", self.workers)
         form.addRow("Thread limit", self.threads)
         form.addRow(self.anonymous)
@@ -131,10 +140,16 @@ class HostSettings(QWidget):
             self._pages.addWidget(self._make_page(plugin))
         if not self.service.count():
             raise RuntimeError("No image host plugins could be loaded.")
-        index = self.service.findData(config.normalize_service_id(settings.get("service", "")))
-        if index < 0:
-            index = self.service.findData(config.PIXHOST_SERVICE_ID)
-        self.service.setCurrentIndex(max(0, index))
+        saved_service = config.normalize_service_id(settings.get("service", ""))
+        if saved_service == config.TURBO_SERVICE_ID:
+            # A missing combo item would otherwise silently select Pixhost.
+            self.service.setPlaceholderText("Choose an image host…")
+            self.service.setCurrentIndex(-1)
+        else:
+            index = self.service.findData(saved_service)
+            if index < 0:
+                index = self.service.findData(config.PIXHOST_SERVICE_ID)
+            self.service.setCurrentIndex(max(0, index))
         self._show_host()
         self.service.currentIndexChanged.connect(self._show_host)
         self.auto_gallery.toggled.connect(self._show_host)
@@ -202,7 +217,7 @@ class HostSettings(QWidget):
 
     @property
     def fields(self):
-        return self._controls[self.service.currentData()]
+        return self._controls.get(self.service.currentData(), {})
 
     @property
     def links(self):
@@ -213,12 +228,15 @@ class HostSettings(QWidget):
         return int(_value(self.fields["cover_count"])) if "cover_count" in self.fields else 0
 
     def _show_host(self):
-        self._pages.setCurrentIndex(self.service.currentIndex())
         service = self.service.currentData()
+        self.retirement.setVisible(service is None)
+        self._pages.setVisible(service is not None)
+        if service:
+            self._pages.setCurrentIndex(self.service.currentIndex())
         self.anonymous.setVisible(service in _OPTIONAL_LOGIN)
         with QSignalBlocker(self.anonymous):
             self.anonymous.setChecked(service in self._anonymous_hosts)
-        self.auto_gallery.setVisible(service != "imgur.com")
+        self.auto_gallery.setVisible(service not in (None, "imgur.com"))
         for key in _GALLERY_KEYS.intersection(self.fields):
             self.fields[key].setEnabled(not self._automatic())
         self.changed.emit()
@@ -236,6 +254,8 @@ class HostSettings(QWidget):
     def select_gallery(self, record):
         """Apply the manager's pick through the same visible fields as manual edits."""
         service = config.normalize_service_id(record.service)
+        if self.service.findData(service) < 0:
+            raise ValueError("Choose a gallery from an active host.")
         selections = self._saved.get("selected_gallery_by_service")
         if not isinstance(selections, dict):
             selections = self._saved["selected_gallery_by_service"] = {}
@@ -258,6 +278,11 @@ class HostSettings(QWidget):
     def _host_values(self):
         service = self.service.currentData()
         cfg = deepcopy(self._saved)
+        cfg.update(
+            global_worker_count=self.workers.value(), global_thread_limit=self.threads.value()
+        )
+        if not service:
+            return cfg
         # These keys were derived for the previous host or a previous upload.
         for key in (
             "mature",
@@ -276,12 +301,7 @@ class HostSettings(QWidget):
             "selected_gallery_upload_hash",
         ):
             cfg.pop(key, None)
-        cfg.update(
-            service=service,
-            global_worker_count=self.workers.value(),
-            global_thread_limit=self.threads.value(),
-            auto_gallery=self._automatic(),
-        )
+        cfg.update(service=service, auto_gallery=self._automatic())
         for host, controls in self._controls.items():
             for key, control in controls.items():
                 cfg.pop(key, None)
@@ -291,6 +311,11 @@ class HostSettings(QWidget):
 
     def _snapshot(self, *, dispatch):
         cfg = self._host_values()
+        if self.plugin is None:
+            # Preview and preference edits remain available before host selection.
+            if dispatch:
+                return {"service": config.TURBO_SERVICE_ID}, [config.TURBO_RETIRED_MESSAGE]
+            return cfg, []
         service = cfg["service"]
         active = {key: _value(control) for key, control in self.fields.items()}
         active["cover_count"] = self.cover_count
@@ -300,7 +325,7 @@ class HostSettings(QWidget):
         errors = self.plugin.validate_configuration(active)
         cfg.update(active)
         self._resolve_galleries(cfg, dispatch)
-        return cfg, errors
+        return (upload_settings(cfg) if dispatch else cfg), errors
 
     def _resolve_galleries(self, cfg, dispatch):
         service = cfg["service"]
@@ -313,11 +338,14 @@ class HostSettings(QWidget):
             cfg["selected_gallery_by_service"] = {
                 host: record
                 for host, record in selections.items()
-                if isinstance(record, dict)
-                and (not dispatch or config.normalize_service_id(host) == service)
-                and config.normalize_service_id(record.get("service") or host)
-                == config.normalize_service_id(host)
-                and gallery_selection_matches_field(host, record, cfg)
+                if (not dispatch and config.normalize_service_id(host) == config.TURBO_SERVICE_ID)
+                or (
+                    isinstance(record, dict)
+                    and (not dispatch or config.normalize_service_id(host) == service)
+                    and config.normalize_service_id(record.get("service") or host)
+                    == config.normalize_service_id(host)
+                    and gallery_selection_matches_field(host, record, cfg)
+                )
             }
         record = selected_gallery_for_service(service, cfg)
         if not dispatch:
@@ -348,6 +376,8 @@ class HostSettings(QWidget):
     def upload_credentials(self, creds: dict) -> dict:
         """Pass only the selected host's credentials to upload workers."""
         service = self.service.currentData()
+        if self.plugin is None:
+            return {}
         keys = {field["key"] for field in self.plugin.metadata.get("credentials", [])}
         if service in _OPTIONAL_LOGIN and self.anonymous.isChecked():
             keys.intersection_update({"imgur_client_id"})
@@ -355,6 +385,8 @@ class HostSettings(QWidget):
 
     def issues(self, creds: dict) -> list[str]:
         cfg, errors = self._snapshot(dispatch=True)
+        if self.plugin is None:
+            return errors
         auth = self.upload_credentials(creds)
         available = {key for key, value in auth.items() if str(value or "").strip()}
         plugin = self.plugin
@@ -366,9 +398,8 @@ class HostSettings(QWidget):
                 errors.append("Anonymous Imgur uploads require a Client ID.")
             else:
                 errors.append("Imgur requires a Client ID or Access Token.")
-        if plugin.id in {"imagebam.com", "turboimagehost"}:
-            needs_login = plugin.id == "imagebam.com" and cfg["auto_gallery"]
-            if needs_login and len(available) != 2:
+        if plugin.id == "imagebam.com":
+            if cfg["auto_gallery"] and len(available) != 2:
                 errors.append("One gallery per folder requires ImageBam username and password.")
             elif len(available) == 1:
                 errors.append(

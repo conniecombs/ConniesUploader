@@ -18,7 +18,7 @@ import (
 	"testing"
 )
 
-const turboLikeLinkExtractor = `(?is)\[url=(?P<image_url>https?://[^\]]+?/p/[0-9]+/(?P<filename>[^/\]]+?)\.html)\]\s*\[img\](?P<thumb_url>https?://[^\]]+?)\[/img\]\s*\[/url\]`
+const sharedPageLinkExtractor = `(?is)\[url=(?P<image_url>https?://[^\]]+?/p/[0-9]+/(?P<filename>[^/\]]+?)\.html)\]\s*\[img\](?P<thumb_url>https?://[^\]]+?)\[/img\]\s*\[/url\]`
 
 const viewLinkExtractor = `\[URL=(?P<image_url>https://img\.example/view/[^\]]+)\]\[IMG\](?P<thumb_url>https://thumbs\.example/[^\]]+)\[/IMG\]\[/URL\]`
 
@@ -27,7 +27,7 @@ type pageEntry struct {
 	name string
 }
 
-func turboLikePage(entries []pageEntry) string {
+func sharedResultPage(entries []pageEntry) string {
 	var b strings.Builder
 	b.WriteString("<textarea>\n")
 	for _, e := range entries {
@@ -89,7 +89,7 @@ func TestBatchResolvePrefersExactFileNames(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			body := turboLikePage(tc.page)
+			body := sharedResultPage(tc.page)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				_, _ = w.Write([]byte(body))
 			}))
@@ -102,7 +102,7 @@ func TestBatchResolvePrefersExactFileNames(t *testing.T) {
 			spec := &BatchResolveSpec{
 				ResultURL:     server.URL,
 				PollDelaysMs:  []int{1},
-				LinkExtractor: turboLikeLinkExtractor,
+				LinkExtractor: sharedPageLinkExtractor,
 				FileMatchMode: "filename",
 			}
 			results, err := ExecuteBatchResolve(context.Background(), server.Client(), spec, tc.files, fileNames)
@@ -132,14 +132,14 @@ func TestBatchResolveFilenameModeWaitsForExactEntryBeforeLooseMatch(t *testing.T
 		if n > 1 {
 			entries = append(entries, pageEntry{2, "cover.jpg"})
 		}
-		_, _ = w.Write([]byte(turboLikePage(entries)))
+		_, _ = w.Write([]byte(sharedResultPage(entries)))
 	}))
 	defer server.Close()
 
 	spec := &BatchResolveSpec{
 		ResultURL:     server.URL,
 		PollDelaysMs:  []int{1, 1},
-		LinkExtractor: turboLikeLinkExtractor,
+		LinkExtractor: sharedPageLinkExtractor,
 		FileMatchMode: "filename",
 	}
 	files := []string{"/in/cover.jpg"}
@@ -174,17 +174,17 @@ func TestBatchResolveSingleModeNeverGivesOneEntryToTwoFiles(t *testing.T) {
 	}
 }
 
-// turboLikeHost stores uploads in arrival order and lists them all on one
+// sharedPageHost stores uploads in arrival order and lists them all on one
 // result page, the way a shared upload session does.
-type turboLikeHost struct {
+type sharedPageHost struct {
 	mu       sync.Mutex
 	uploads  []pageEntry
 	contents map[int]string
 	server   *httptest.Server
 }
 
-func newTurboLikeHost(t *testing.T) *turboLikeHost {
-	host := &turboLikeHost{contents: make(map[int]string)}
+func newSharedPageHost(t *testing.T) *sharedPageHost {
+	host := &sharedPageHost{contents: make(map[int]string)}
 	host.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/upload":
@@ -203,7 +203,7 @@ func newTurboLikeHost(t *testing.T) *turboLikeHost {
 			_ = json.NewEncoder(w).Encode(map[string]interface{}{"success": true, "newUrl": host.server.URL + "/result"})
 		case "/result":
 			host.mu.Lock()
-			body := turboLikePage(host.uploads)
+			body := sharedResultPage(host.uploads)
 			host.mu.Unlock()
 			_, _ = w.Write([]byte(body))
 		default:
@@ -213,7 +213,7 @@ func newTurboLikeHost(t *testing.T) *turboLikeHost {
 	return host
 }
 
-func (h *turboLikeHost) contentFor(t *testing.T, link string) string {
+func (h *sharedPageHost) contentFor(t *testing.T, link string) string {
 	t.Helper()
 	var id int
 	if _, err := fmt.Sscanf(link[strings.Index(link, "/p/")+3:], "%d", &id); err != nil {
@@ -224,7 +224,7 @@ func (h *turboLikeHost) contentFor(t *testing.T, link string) string {
 	return h.contents[id]
 }
 
-func turboLikeJob(serverURL string, files []string) *JobRequest {
+func sharedPageJob(serverURL string, files []string) *JobRequest {
 	return &JobRequest{
 		Action:      "http_upload",
 		Service:     "example.test",
@@ -241,7 +241,7 @@ func turboLikeJob(serverURL string, files []string) *JobRequest {
 		ResolveSpec: &BatchResolveSpec{
 			ResultURL:     "{url}",
 			PollDelaysMs:  []int{5, 5},
-			LinkExtractor: turboLikeLinkExtractor,
+			LinkExtractor: sharedPageLinkExtractor,
 			FileMatchMode: "filename",
 		},
 	}
@@ -258,11 +258,11 @@ func writeDistinctFiles(t *testing.T, names []string) []string {
 }
 
 func TestPerFileResolveGivesEachFileOfAJobItsOwnEntry(t *testing.T) {
-	host := newTurboLikeHost(t)
+	host := newSharedPageHost(t)
 	defer host.server.Close()
 
 	files := writeDistinctFiles(t, []string{"back_cover.jpg", "cover.jpg", "12.jpg", "2.jpg", "setA/01.jpg", "setB/01.jpg", "Scan #1.jpg", "Scan #2.jpg"})
-	job := turboLikeJob(host.server.URL, files)
+	job := sharedPageJob(host.server.URL, files)
 	for _, fp := range files {
 		result, err := ExecuteHttpUploadWithData(context.Background(), host.server.Client(), fp, job)
 		if err != nil {
@@ -275,11 +275,11 @@ func TestPerFileResolveGivesEachFileOfAJobItsOwnEntry(t *testing.T) {
 }
 
 func TestConcurrentPerFileResolveNeverSharesAnEntry(t *testing.T) {
-	host := newTurboLikeHost(t)
+	host := newSharedPageHost(t)
 	defer host.server.Close()
 
 	files := writeDistinctFiles(t, []string{"a/01.jpg", "b/01.jpg", "c/01.jpg", "d/01.jpg", "cover.jpg", "back_cover.jpg"})
-	job := turboLikeJob(host.server.URL, files)
+	job := sharedPageJob(host.server.URL, files)
 	links := make([]string, len(files))
 	var wg sync.WaitGroup
 	for i, fp := range files {

@@ -272,7 +272,7 @@ func processUploadFiles(job JobRequest, processor func(context.Context, string, 
 		job.Session = session
 	}
 
-	// Once-per-job session/login for hosts that declare pre_request (Vipr, Turbo, ImageBam).
+	// Once-per-job session/login for hosts that declare pre_request (Vipr, ImageBam).
 	// Concurrent files then share cookies/tokens instead of re-authenticating per file.
 	// A raw job never runs pre_request: Python logs in on its transport session.
 	if !job.RawResponse && len(job.Files) > 1 && job.HttpSpec != nil && job.HttpSpec.PreRequest != nil && !job.HttpSpec.PreRequest.OncePerFile {

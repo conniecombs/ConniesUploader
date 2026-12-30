@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from modules.plugins import turbo, vipr
+from modules.plugins import vipr
 from modules.plugins.imgur import ImgurPlugin
 from modules.plugins.imx import ImxPlugin
 from modules.plugins.pixhost import PixhostPlugin
@@ -61,12 +61,9 @@ def test_link_splits_match_the_go_path(case):
 @pytest.mark.parametrize("case", CASES["upload_urls"], ids=lambda case: case["endpoint"])
 def test_upload_urls_match_the_go_path(case):
     assert resolve_upload_url(case["url"], case["endpoint"]) == case["want"]
-    # The plugins that read an upload endpoint from a page resolve it the same way.
+    # Vipr reads its upload endpoint from a page.
     if case["url"].startswith("https://vipr.im/"):
         assert vipr.resolved_upload_url("UID", case["endpoint"]) == case["want"]
-    else:
-        assert case["url"] == f"{turbo.BASE_URL}/upload_html5.tu"
-        assert turbo._upload_script_url(case["endpoint"]) == case["want"]
 
 
 @pytest.mark.parametrize("case", CASES["redactions"], ids=lambda case: case["name"])

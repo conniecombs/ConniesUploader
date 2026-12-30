@@ -46,7 +46,6 @@ class TestPluginManagerInstantiation:
             "imagebam.com",
             "vipr.im",
             "imx.to",
-            "turboimagehost",
             "imgur.com",
         } <= set(manager.get_service_names())
 

@@ -99,7 +99,7 @@ class PackageTests(unittest.TestCase):
     def test_verify_requires_qt_sidecar_all_hosts_and_platform_plugin(self):
         modules = {"modules.sidecar", "modules.ui_qt.app", "modules.ui_qt.window"}
         modules.update(
-            f"modules.plugins.{p}" for p in "pixhost turbo imx imgur vipr imagebam".split()
+            f"modules.plugins.{p}" for p in "pixhost imx imgur vipr imagebam".split()
         )
         archive = Mock()
         archive.open_embedded_archive.return_value = SimpleNamespace(toc=modules)
@@ -136,6 +136,7 @@ class PackageTests(unittest.TestCase):
                 for name in (
                     "tkinter.ttk",
                     "modules.ui.main_window",
+                    "modules.plugins.turbo",
                     "pystray",
                     "customtkinter",
                     "PIL",

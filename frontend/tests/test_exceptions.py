@@ -96,8 +96,8 @@ class TestUploadFailedException:
     def test_can_be_raised(self):
         """Test that exception can be raised and caught"""
         with pytest.raises(UploadFailedException) as excinfo:
-            raise UploadFailedException("turbo", "Server error")
-        assert excinfo.value.service == "turbo"
+            raise UploadFailedException("imgur", "Server error")
+        assert excinfo.value.service == "imgur"
 
 
 class TestPluginLoadException:
@@ -128,7 +128,7 @@ class TestMissingCredentialsException:
 
     def test_different_services(self):
         """Test exception for different services"""
-        services = ["pixhost", "imx", "turbo", "imagebam"]
+        services = ["pixhost", "imx", "imgur", "imagebam"]
         for service in services:
             exc = MissingCredentialsException(service)
             assert exc.service == service
@@ -156,8 +156,8 @@ class TestRateLimitException:
     def test_can_be_raised(self):
         """Test that exception can be raised and caught"""
         with pytest.raises(RateLimitException) as excinfo:
-            raise RateLimitException("turbo", retry_after=30)
-        assert excinfo.value.service == "turbo"
+            raise RateLimitException("imgur", retry_after=30)
+        assert excinfo.value.service == "imgur"
         assert excinfo.value.retry_after == 30
 
 

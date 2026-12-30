@@ -34,7 +34,6 @@ def choose(widget, service):
         ("pixhost.cc", "pix_thumb", "350", {}),
         ("imagebam.com", "imagebam_thumb", "300", {}),
         ("imgur.com", "imgur_thumb", "b", {"imgur_client_id": "client"}),
-        ("turboimagehost", "turbo_thumb", "600", {}),
         ("vipr.im", "vipr_thumb", "500x500", {"vipr_user": "u", "vipr_pass": "p"}),
         ("imx.to", "imx_thumb", "250", {"imx_api": "key", "imx_user": "u", "imx_pass": "p"}),
     ],

@@ -1,8 +1,6 @@
 # Architecture
 
-## Version 4.0.0
-
-Updated December 21, 2026.
+## Desktop and upload engine
 
 Connie's Uploader uses a single **PySide6 / Qt Widgets** desktop interface.
 The application keeps the 3.x profile and system keyring. Python owns
@@ -13,7 +11,15 @@ limits supplied by Python, retries, multipart streaming and cookie sessions.
 The processes exchange JSON events over standard input and output.
 Go still supports the `generate_thumb` command for compatibility.
 
-All six hosts use the [Python upload path](#upload-paths) introduced in
+TurboImageHost remains a historical service ID. Discovery skips the old
+module. The desktop requires a new selection and the upload manager rejects
+retired requests before preparing either upload path. The settings reader
+retains host-specific fields for rollback. Template rendering can still read
+old gallery and thumbnail metadata. A scheduled post with a retired message
+or cover link stays pending on disk and is excluded before login and claim.
+See the [upgrade guide](guides/DESKTOP.md#turboimagehost-retirement).
+
+All five hosts use the [Python upload path](#upload-paths) introduced in
 v3.2.0. Each plugin constructs a request and interprets the raw response
 returned by Go. The hidden `legacy_upload_parsing` setting still allows
 the sidecar to execute declarative login and parser hooks supplied by
@@ -29,7 +35,6 @@ The current auto-discovered upload plugins are:
 - `imgur.com`
 - `imx.to`
 - `pixhost.cc`
-- `turboimagehost`
 - `vipr.im`
 
 Plugin discovery is automatic through `frontend/modules/plugin_manager.py`, which scans `modules.plugins` with `pkgutil.iter_modules()`. New plugin files do not need to be registered in `frontend/modules/plugins/__init__.py`. Special/helper modules and files ending in `_legacy` are skipped.
@@ -313,7 +318,7 @@ native dialogs, tray behavior, screen readers and file drops on an
 interactive desktop as well.
 
 All builders call [package_app.py](../scripts/maintenance/package_app.py).
-It verifies the embedded engine, six plugins, Qt Widgets and the native
+It verifies the embedded engine, five plugins, Qt Widgets and the native
 platform driver against PyInstaller's archive. Legacy UI modules and
 Tcl/Tk runtime files cause verification to fail.
 

@@ -21,6 +21,8 @@ from urllib.parse import urlparse
 
 from loguru import logger
 
+from .config import has_turbo_link
+
 # Store threads file in user's home directory.
 _USER_DATA_DIR = os.path.join(os.path.expanduser("~"), ".conniesuploader")
 
@@ -668,6 +670,13 @@ def _parse_scheduled_time(value: str) -> Optional[datetime]:
     return parsed.astimezone(timezone.utc)
 
 
+def held_for_turbo_links(post: Dict[str, str]) -> bool:
+    """A review hold is derived. Preserve the original queue record for rollback."""
+    return post.get("status") == "pending" and any(
+        has_turbo_link(post.get(key, "")) for key in ("message", "cover_thumbnail")
+    )
+
+
 def _canonical_scheduled_post(entry: Dict[str, Any]) -> Dict[str, str]:
     thread_id = extract_thread_id(str(entry.get("thread_id") or "")) or ""
     scheduled_time = str(entry.get("scheduled_time") or "")
@@ -698,6 +707,16 @@ def save_scheduled_posts(posts: List[Dict[str, Any]]) -> None:
     """Atomically save ViperGirls scheduled posts."""
     os.makedirs(_USER_DATA_DIR, exist_ok=True)
     normalized = [_canonical_scheduled_post(item) for item in posts if isinstance(item, dict)]
+    # A mixed queue is rewritten when *other* posts are claimed. Retain the
+    # exact old record (including extra fields) for each unchanged held post.
+    if any(held_for_turbo_links(post) for post in normalized):
+        originals = {
+            str(raw.get("id") or ""): raw for raw in _read_posts(SCHEDULED_POSTS_FILE, strict=True)
+        }
+        for index, post in enumerate(normalized):
+            raw = originals.get(post["id"])
+            if held_for_turbo_links(post) and raw and _canonical_scheduled_post(raw) == post:
+                normalized[index] = raw
     _atomic_write_json(SCHEDULED_POSTS_FILE, normalized)
 
 

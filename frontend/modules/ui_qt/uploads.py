@@ -66,6 +66,8 @@ class UploadSession(QObject):
 
     def check_engine(self, settings):
         """Start the local engine only. Never dispatch work during a manual check."""
+        if config.normalize_service_id(settings.get("service")) == config.TURBO_SERVICE_ID:
+            raise ValueError(config.TURBO_RETIRED_MESSAGE)
         SidecarBridge.set_worker_count(
             settings.get("global_worker_count", config.DEFAULT_WORKER_COUNT)
         )
@@ -167,7 +169,7 @@ class UploadSession(QObject):
                 group = self.owners[path]
                 if kind == "gallery_url":
                     service = self.settings["service"]
-                    if service in {"turboimagehost", "imagebam.com"} and value:
+                    if service == "imagebam.com" and value:
                         group.gallery_url = value
                         group.gallery_service = service
                         group.gallery_id = getattr(group, "gallery_id", "") or gallery_id_from_url(
@@ -260,7 +262,11 @@ class UploadSession(QObject):
         self._write(save)
         # Never post when removing failed rows, retrying a save, or falling back to raw links.
         if self.posts and group in self.posts.targets:
-            if rendered_ok and save not in self.unsaved and not self.cancel.is_set():
+            if rendered_ok and config.has_turbo_link(text):
+                self.activity.emit(
+                    f"Skipped ViperGirls post for {group.title}. Review TurboImageHost links."
+                )
+            elif rendered_ok and save not in self.unsaved and not self.cancel.is_set():
                 self.posts.ready[group] = text
             else:
                 self.activity.emit(f"Skipped ViperGirls post for {group.title}.")

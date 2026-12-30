@@ -3,7 +3,6 @@
 
 """A batch's gallery is only sent to the host that gallery belongs to."""
 
-import os
 import queue
 import threading
 
@@ -53,7 +52,7 @@ def test_gallery_assigned_for_another_host_is_not_sent(manager):
     um, bridge = manager
     group = Group("Set", ["/set/a.jpg"], gallery_id="IMXGAL1", gallery_service="imx.to")
 
-    _dispatch(um, group, "turboimagehost")
+    _dispatch(um, group, "imagebam.com")
 
     assert len(bridge.sent) == 1
     sent_config = bridge.sent[0]["config"]
@@ -62,9 +61,9 @@ def test_gallery_assigned_for_another_host_is_not_sent(manager):
 
 def test_gallery_assigned_for_the_same_host_is_sent(manager):
     um, bridge = manager
-    group = Group("Set", ["/set/a.jpg"], gallery_id="777", gallery_service="turboimagehost")
+    group = Group("Set", ["/set/a.jpg"], gallery_id="777", gallery_service="imagebam.com")
 
-    _dispatch(um, group, "turboimagehost")
+    _dispatch(um, group, "imagebam.com")
 
     assert bridge.sent[0]["config"]["gallery_id"] == "777"
 
@@ -81,10 +80,8 @@ def test_output_and_preflight_ignore_a_gallery_for_another_host():
 
 # --- Auto-gallery on a host whose prepare_group gives the group its own gallery ------
 #
-# ImageBam and Turbo create the batch's gallery during upload. Their
-# prepare_group used to mark the group's gallery as their own while it still
-# held the other host's id, so the dispatcher sent that id to them (ImageBam
-# then joined "IMXGAL1" as its gallery token instead of creating a gallery).
+# ImageBam must create its own gallery even when the group previously
+# belonged to another host.
 
 FOREIGN = {
     "gallery_id": "IMXGAL1",
@@ -110,11 +107,8 @@ def config_values(cfg):
     return {str(value) for value in cfg.values()}
 
 
-@pytest.mark.parametrize(
-    ("service", "creds"),
-    [("imagebam.com", IMAGEBAM_CREDS), ("turboimagehost", {})],
-)
-def test_auto_gallery_never_sends_another_hosts_gallery(monkeypatch, manager, service, creds):
+def test_auto_gallery_never_sends_another_hosts_gallery(monkeypatch, manager):
+    service, creds = "imagebam.com", IMAGEBAM_CREDS
     um, _ = manager
     captured = []
     monkeypatch.setattr(um, "_send_job", lambda files, cfg, creds: captured.append(dict(cfg)))
@@ -198,26 +192,34 @@ def test_imagebam_auto_gallery_on_the_python_path_creates_a_gallery(monkeypatch)
 
 
 @pytest.mark.parametrize("legacy", [True, False], ids=["legacy path", "python path"])
-def test_turbo_auto_gallery_sends_no_imx_gallery_on_either_path(monkeypatch, legacy):
-    from tests.test_turbo_upload_path import TurboSidecar
-
-    bridge = TurboSidecar({})
-    monkeypatch.setattr(upload_manager.SidecarBridge, "get", staticmethod(lambda: bridge))
-    um = upload_manager.UploadManager(queue.Queue(), queue.Queue(), threading.Event())
-    um.current_batch_id = "b1"
+def test_retired_profile_cannot_start_or_prepare_a_gallery(manager, monkeypatch, legacy):
+    um, bridge = manager
     group = foreign_group()
-    cfg = {"service": "turboimagehost", "auto_gallery": True, "legacy_upload_parsing": legacy}
-    try:
-        um._dispatch_jobs({group: list(group.files)}, cfg, {})
-        [job] = bridge.jobs()
-        assert "IMXGAL1" not in repr(job), job
-        if legacy:
-            request = job["http_spec"]
-        else:
-            request = job["file_requests"][os.path.normpath("/set/a.jpg")]
-        assert request["multipart_fields"]["galleryN"]["value"] == "Set"
-    finally:
-        um.shutdown()
+    cfg = {"service": "TurboImageHost", "auto_gallery": True, "legacy_upload_parsing": legacy}
+    monkeypatch.setattr(um, "_prepare_galleries", lambda *args: pytest.fail("gallery preparation"))
+    with pytest.raises(ValueError, match="retired"):
+        um.start_batch({group: group.files}, cfg, {})
+    assert um.current_batch_id == "b1" and um.listener_thread is None
+    um._dispatch_jobs({group: group.files}, cfg, {})
+    assert "retired" in um.progress_queue.get_nowait()[-1]
+    assert not bridge.sent
+
+
+def test_retired_preferences_do_not_reach_other_plugins(manager, monkeypatch):
+    um, _ = manager
+    group = foreign_group(gallery_service="turboimagehost")
+    cfg = {
+        "service": "imagebam.com",
+        "turbo_gallery_id": "123",
+        "turbo_thumb": "180",
+        "selected_gallery_by_service": {"turboimagehost": {"id": "123", "upload_hash": "old"}},
+    }
+    captured = []
+    monkeypatch.setattr(um, "_send_job", lambda files, cfg, creds: captured.append((cfg, creds)))
+    um._dispatch_jobs({group: group.files}, cfg, {"turbo_pass": "secret", **IMAGEBAM_CREDS})
+    [(sent, account)] = captured
+    assert "turbo" not in repr(sent) and "IMXGAL1" not in repr(sent)
+    assert account == IMAGEBAM_CREDS and cfg["turbo_gallery_id"] == "123"
 
 
 # Every prepare_group that gives the group a gallery must not leave another
@@ -232,7 +234,7 @@ class _ImxGallery:
 
 def _prepare_cases():
     from modules import api
-    from modules.plugins import imagebam, imx, pixhost, turbo, vipr
+    from modules.plugins import imagebam, imx, pixhost, vipr
 
     vipr_creds = {"vipr_user": "u", "vipr_pass": "p"}
     imx_creds = {"imx_user": "u", "imx_pass": "p", "imx_api": "k"}
@@ -241,7 +243,6 @@ def _prepare_cases():
     return [
         ("imagebam", imagebam.ImageBamPlugin, IMAGEBAM_CREDS, {}, {}),
         ("imagebam without credentials", imagebam.ImageBamPlugin, {}, {}, {}),
-        ("turbo", turbo.TurboPlugin, {}, {}, {}),
         ("vipr", vipr.ViprPlugin, vipr_creds, vipr_made, {}),
         (
             "vipr, creation failed",

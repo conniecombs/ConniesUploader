@@ -46,7 +46,8 @@ class PluginManager:
             if module_name in ["__init__", "base", "helpers"]:
                 logger.debug(f"Skipping special module: {module_name}")
                 continue
-            if module_name.endswith("_legacy"):
+            # An in-place upgrade can leave an old plugin file on disk.
+            if module_name == "turbo" or module_name.endswith("_legacy"):
                 logger.debug(f"Skipping legacy file: {module_name}")
                 continue
 
@@ -65,6 +66,8 @@ class PluginManager:
                             plugin_id = instance.id
                             if not isinstance(plugin_id, str) or not plugin_id.strip():
                                 raise ValueError("plugin has no id")
+                            if config.normalize_service_id(plugin_id) == config.TURBO_SERVICE_ID:
+                                continue
                             existing = self._plugins.get(plugin_id)
                             if existing is not None:
                                 # Never let discovery order decide which

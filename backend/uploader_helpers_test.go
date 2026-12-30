@@ -99,7 +99,7 @@ func TestRateLimiterDefaultCreation(t *testing.T) {
 }
 
 func TestRateLimiterKnownServices(t *testing.T) {
-	services := []string{"imx.to", "pixhost.cc", "vipr.im", "turboimagehost", "imagebam.com", "vipergirls.to"}
+	services := []string{"imx.to", "pixhost.cc", "vipr.im", "imgur.com", "imagebam.com", "vipergirls.to"}
 
 	limiters := make(map[string]interface{})
 

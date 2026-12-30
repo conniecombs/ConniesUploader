@@ -17,6 +17,7 @@ from loguru import logger
 from . import config
 from .gallery_cache import GalleryCache
 from .gallery_service import GalleryRecord, gallery_url_for_service
+from .host_settings import upload_settings
 from .plugin_manager import PluginManager
 from .plugins.base import uses_python_upload_parsing
 from .plugins.imx import canonical_thumbnail_url as canonical_imx_thumbnail_url
@@ -55,7 +56,6 @@ REFUSAL_STATUS_CODES = frozenset({429, 503})
 SERVICE_THREAD_KEYS = {
     "imx.to": "imx_threads",
     config.PIXHOST_SERVICE_ID: "pix_threads",
-    "turboimagehost": "turbo_threads",
     "vipr.im": "vipr_threads",
     "imagebam.com": "imagebam_threads",
     "imgur.com": "imgur_threads",
@@ -65,7 +65,6 @@ SERVICE_THREAD_KEYS = {
 COVER_THUMBNAIL_OVERRIDES = {
     "imx.to": {"thumbnail_size": "600", "imx_thumb": "600"},
     config.PIXHOST_SERVICE_ID: {"thumbnail_size": "500", "pix_thumb": "500"},
-    "turboimagehost": {"thumbnail_size": "600", "turbo_thumb": "600"},
     "vipr.im": {"thumbnail_size": "800x800", "vipr_thumb": "800x800"},
     "imagebam.com": {"thumbnail_size": "300", "imagebam_thumb": "300"},
     "imgur.com": {"thumbnail_size": "h", "imgur_thumb": "h"},
@@ -336,6 +335,8 @@ class UploadManager:
         its groups here so no worker needs to read a widget. Non-UI callers
         already pass plain groups that plugins can update in place.
         """
+        if config.normalize_service_id(cfg.get("service")) == config.TURBO_SERVICE_ID:
+            raise ValueError(config.TURBO_RETIRED_MESSAGE)
         if ui_generation is not None:
             pending_by_group = {
                 UploadGroup(group): list(files) for group, files in pending_by_group.items()
@@ -430,8 +431,15 @@ class UploadManager:
         batch_cancel: threading.Event | None = None,
     ) -> None:
         """Prepare every gallery first, then dispatch only files still needing upload."""
-        cfg = cfg.copy()
+        cfg = upload_settings(cfg)
         cfg["service"] = config.normalize_service_id(cfg.get("service", ""))
+        if cfg["service"] == config.TURBO_SERVICE_ID:
+            for files in pending_by_group.values():
+                self._finish_files(files, f"error: {config.TURBO_RETIRED_MESSAGE}")
+            return
+        creds = {
+            key: value for key, value in creds.items() if key not in {"turbo_user", "turbo_pass"}
+        }
         # The shared event is cleared on Start. The dispatch token stays
         # cancelled even if another batch starts while a host call is running.
         self._dispatch_token = batch_cancel
@@ -580,8 +588,6 @@ class UploadManager:
             key = "imx_cover_count"
         elif "pix" in service_id:
             key = "pix_cover_count"
-        elif "turbo" in service_id:
-            key = "turbo_cover_count"
         elif "vipr" in service_id:
             key = "vipr_cover_count"
 

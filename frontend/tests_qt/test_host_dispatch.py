@@ -10,13 +10,12 @@ import pytest
 from PySide6.QtGui import QColor, QImage
 
 from modules import config
-from modules.plugins import imagebam, imgur, imx, turbo, vipr
+from modules.plugins import imagebam, imgur, imx, vipr
 from modules.settings_manager import SettingsManager
 from modules.template_manager import TemplateManager
 from modules.ui_qt.window import MainWindow
 from tests.imagebam_fakes import FakeImageBamServer, VIEW_URL
 from tests.test_python_upload_path_e2e import FakePixhost, bridge, sidecar_binary  # noqa: F401
-from tests.test_turbo_upload_path_e2e import FakeTurbo
 from tests.test_vipr_e2e import CREDS, FakeVipr, expected_link
 
 pytestmark = [pytest.mark.integration, pytest.mark.requires_go]
@@ -57,9 +56,7 @@ def _api_server(monkeypatch, service):
     return server, viewer
 
 
-@pytest.fixture(
-    params=["pixhost.cc", "vipr.im", "imagebam.com", "turboimagehost", "imx.to", "imgur.com"]
-)
+@pytest.fixture(params=["pixhost.cc", "vipr.im", "imagebam.com", "imx.to", "imgur.com"])
 def host(request, monkeypatch):
     service = request.param
     if service == "pixhost.cc":
@@ -75,10 +72,6 @@ def host(request, monkeypatch):
         monkeypatch.setattr(imagebam, "IMAGEBAM_URL", server.url)
         monkeypatch.setattr(imagebam, "RESULT_POLL_DELAYS_MS", (20, 40, 80))
         expected = VIEW_URL.format("ME001")
-    elif service == "turboimagehost":
-        server = FakeTurbo()
-        monkeypatch.setattr(turbo, "BASE_URL", server.url)
-        expected = f"{server.url}/p/5000/queue.jpg.html"
     else:
         server, expected = _api_server(monkeypatch, service)
     try:

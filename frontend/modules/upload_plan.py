@@ -20,9 +20,6 @@ _GALLERY_FIELDS = (
     "gallery_url",
     "gallery_upload_hash",
     "pix_data",
-    "turbo_gallery_create",
-    "turbo_gallery_name",
-    "turbo_upload_id",
     "imagebam_gallery_title",
 )
 
@@ -122,11 +119,6 @@ def gallery_config(group: Any, settings: dict[str, Any]) -> dict[str, Any]:
         if manual:
             cfg["gallery_hash"] = manual
 
-    if service == "turboimagehost":
-        for key in ("turbo_gallery_create", "turbo_gallery_name", "turbo_upload_id"):
-            value = getattr(group, key, None)
-            if value not in (None, ""):
-                cfg[key] = value
-    elif service == "imagebam.com" and getattr(group, "imagebam_gallery_title", None):
+    if service == "imagebam.com" and getattr(group, "imagebam_gallery_title", None):
         cfg["imagebam_gallery_title"] = group.imagebam_gallery_title
     return cfg

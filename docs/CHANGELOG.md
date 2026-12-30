@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Retired the TurboImageHost uploader. Upgrades keep saved host preferences
+  and gallery references and require a new host choice. Scheduled posts with
+  Turbo links stay on hold for review. See the
+  [upgrade and rollback guide](guides/DESKTOP.md#turboimagehost-retirement).
+
 ## [4.0.0] - 2026-12-21
 
 ### Changed

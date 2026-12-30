@@ -3,7 +3,6 @@
 
 import json
 import queue
-import re
 import threading
 from pathlib import Path
 
@@ -11,7 +10,6 @@ import pytest
 
 from modules import config
 from modules.credentials_manager import CredentialsManager
-from modules.plugins.turbo import TurboPlugin
 from modules.settings_manager import SettingsManager
 from modules.upload_manager import COVER_THUMBNAIL_OVERRIDES, UploadManager
 
@@ -43,7 +41,7 @@ def test_settings_manager_normalizes_worker_and_thread_ranges():
     assert normalized["global_thread_limit"] == 10
     assert normalized["imx_threads"] == 10
     assert normalized["pix_threads"] == 1
-    assert normalized["turbo_threads"] == manager.defaults["turbo_threads"]
+    assert normalized["turbo_threads"] == "not-a-number"  # Inactive legacy data
     assert manager.validate_settings(normalized) == []
 
 
@@ -173,7 +171,6 @@ def test_upload_manager_uses_explicit_cover_files_before_legacy_count():
     [
         ("imx.to", {"thumbnail_size": "600", "imx_thumb": "600"}),
         ("pixhost.cc", {"thumbnail_size": "500", "pix_thumb": "500"}),
-        ("turboimagehost", {"thumbnail_size": "600", "turbo_thumb": "600"}),
         ("vipr.im", {"thumbnail_size": "800x800", "vipr_thumb": "800x800"}),
         ("imagebam.com", {"thumbnail_size": "300", "imagebam_thumb": "300"}),
         ("imgur.com", {"thumbnail_size": "h", "imgur_thumb": "h"}),
@@ -185,7 +182,6 @@ def test_cover_thumbnail_overrides_force_host_max_size(service_id, expected):
         "thumbnail_size": "180",
         "imx_thumb": "180",
         "pix_thumb": "200",
-        "turbo_thumb": "180",
         "vipr_thumb": "170x170",
         "imagebam_thumb": "180",
         "imgur_thumb": "m",
@@ -256,64 +252,3 @@ def test_upload_manager_result_event_preserves_durable_imx_thumbnail_url():
         "https://image.imx.to/u/t/2026/06/19/6ut8ec.jpg",
     )
     assert manager.active_files == set()
-
-
-@pytest.mark.unit
-def test_turbo_http_request_uses_schema_thumbnail_size():
-    request = TurboPlugin().build_http_request(
-        "image.jpg",
-        {"thumbnail_size": "600", "turbo_thumb": "180"},
-        {},
-    )
-
-    assert request["multipart_fields"]["thumb_size"]["value"] == "600"
-    assert request["multipart_fields"]["qqfilename"]["value"] == "{filename}"
-
-
-@pytest.mark.unit
-def test_turbo_http_request_resolves_deferred_result_page_thumbnails():
-    request = TurboPlugin().build_http_request(
-        "image.jpg",
-        {"thumbnail_size": "180"},
-        {},
-    )
-
-    assert request["response_parser"]["url_path"] == "newUrl"
-    assert request["response_parser"]["thumb_path"] == ""
-    assert request["resolve_spec"]["result_url"] == "{url}"
-    assert request["resolve_spec"]["gallery_extractor"] == "input#imgCodeGG"
-    assert request["resolve_spec"]["file_match_mode"] == "filename"
-    assert "img" in request["resolve_spec"]["link_extractor"].lower()
-    assert "filename" in request["resolve_spec"]["link_extractor"]
-    assert "thumb_url" in request["resolve_spec"]["link_extractor"]
-    assert re.search(
-        request["resolve_spec"]["link_extractor"],
-        "[url=https://www.turboimagehost.com/p/123691283/imx api.jpg.html]"
-        "[img]https://s8d9.turboimg.net/t1/123691283_imx_api.jpg[/img][/url]",
-    )
-    assert re.search(
-        request["resolve_spec"]["link_extractor"],
-        "[url=https://www.turboimagehost.com/p/123691283/imx_api.jpg.html]"
-        "[img]https://s8d9.turboimg.net/t1/123691283_imx_api.jpg[/img][/url]",
-    )
-
-
-@pytest.mark.unit
-def test_turbo_http_request_sends_gallery_checkbox_when_creating_gallery():
-    request = TurboPlugin().build_http_request(
-        "image.jpg",
-        {
-            "thumbnail_size": "180",
-            "turbo_gallery_create": True,
-            "turbo_gallery_name": "Batch Gallery",
-            "turbo_upload_id": "shared-upload-id",
-        },
-        {},
-    )
-
-    fields = request["multipart_fields"]
-
-    assert fields["galleryC"]["value"] == "1"
-    assert fields["galleryN"]["value"] == "Batch Gallery"
-    assert fields["upload_id"]["value"] == "shared-upload-id"
-    assert "album" not in fields

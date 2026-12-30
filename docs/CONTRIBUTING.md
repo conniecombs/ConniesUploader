@@ -244,7 +244,7 @@ python scripts/maintenance/package_app.py
 
 The packager builds the engine and produces `dist/ConniesUploader.exe`
 on Windows or `dist/ConniesUploader` on Linux and macOS. It checks the
-embedded sidecar, six host plugins, Qt Widgets and the platform driver,
+embedded sidecar, five host plugins, Qt Widgets and the platform driver,
 and rejects legacy UI files. For source-run lookup problems, run
 `python scripts/diagnostics/check_sidecar_location.py`.
 

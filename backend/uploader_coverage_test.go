@@ -23,7 +23,7 @@ func TestGetRateLimiter(t *testing.T) {
 		{"imx.to", "imx.to"},
 		{"pixhost.cc", "pixhost.cc"},
 		{"vipr.im", "vipr.im"},
-		{"turboimagehost", "turboimagehost"},
+		{"imgur.com", "imgur.com"},
 		{"imagebam.com", "imagebam.com"},
 		{"vipergirls.to", "vipergirls.to"},
 		{"unknown service", "unknown.service"},
@@ -183,7 +183,7 @@ func TestRateLimiterConcurrency(t *testing.T) {
 }
 
 func TestRateLimitMultipleServices(t *testing.T) {
-	services := []string{"imx.to", "pixhost.cc", "vipr.im", "turboimagehost", "imagebam.com"}
+	services := []string{"imx.to", "pixhost.cc", "vipr.im", "imgur.com", "imagebam.com"}
 
 	for _, service := range services {
 		t.Run(service, func(t *testing.T) {

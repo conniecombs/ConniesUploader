@@ -19,7 +19,6 @@ from modules.plugins.imagebam import ImageBamPlugin
 from modules.plugins.imgur import ImgurPlugin
 from modules.plugins.imx import ImxPlugin
 from modules.plugins.pixhost import PixhostPlugin
-from modules.plugins.turbo import TurboPlugin
 from modules.plugins.vipr import ViprPlugin
 from tests.test_python_upload_path import FakeSidecar
 
@@ -33,7 +32,6 @@ def test_plugin_metadata_says_who_implements_the_upload():
         PixhostPlugin(),
         ImgurPlugin(),
         ViprPlugin(),
-        TurboPlugin(),
         ImageBamPlugin(),
     ):
         assert plugin.metadata["implementation"] == "python", plugin.id
@@ -45,7 +43,6 @@ def test_every_host_parses_its_own_responses():
         PixhostPlugin(),
         ImgurPlugin(),
         ViprPlugin(),
-        TurboPlugin(),
         ImageBamPlugin(),
     ):
         assert uses_python_upload_parsing(plugin), plugin.id

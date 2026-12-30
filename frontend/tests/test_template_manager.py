@@ -1611,3 +1611,22 @@ class TestUserTextIsNotExpanded:
         tm = self._manager(tmp_path, "Mine", "#all_images#")
         out = tm.apply("Mine", {}, [("https://h/v#1", "https://h/t1.jpg#x", "")])
         assert out == "[url=https://h/v#1][img]https://h/t1.jpg#x[/img][/url]"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    "old",
+    [
+        "[if service=turboimagehost]old[/if]",
+        "[if #service#='TurboImageHost']old[/if]",
+        "[img]https://s1.turboimg.net/old.jpg[/img]",
+    ],
+)
+def test_legacy_template_warning_does_not_rewrite_template(tmp_path, old):
+    mgr = TemplateManager(str(tmp_path / "templates.json"))
+    mgr.set_template("Prior", old + "#all_images#")
+    assert any(
+        "TurboImageHost" in warning
+        for warning in mgr.template_warnings("Prior", mgr.templates["Prior"])
+    )
+    assert TemplateManager(mgr.filepath).templates["Prior"] == old + "#all_images#"

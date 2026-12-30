@@ -100,8 +100,10 @@ class GalleryCache:
         if not isinstance(service_records, dict):
             return []
 
-        for raw_record in service_records.values():
-            record = self._record_from_cache_item(service, raw_record)
+        for gallery_id, raw_record in service_records.items():
+            if not isinstance(raw_record, dict):
+                continue
+            record = self._record_from_cache_item(service, {"id": gallery_id, **raw_record})
             if record:
                 records.append(record)
         return sorted(records, key=self._cached_record_sort_key)
@@ -201,6 +203,11 @@ class GalleryCache:
         normalized = self._empty_payload()
         for service, service_records in services.items():
             service_id = config.normalize_service_id(service)
+            if service_id == config.TURBO_SERVICE_ID:
+                # Updating a live gallery must not trim, re-key or normalize the
+                # retired host's archive. Interpret its entries only on read.
+                normalized["services"][service] = service_records
+                continue
             if not service_id or not isinstance(service_records, dict):
                 continue
 
